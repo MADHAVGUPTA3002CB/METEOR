@@ -23,8 +23,10 @@ at once if you have them. Then stop work that depends on the answers.
 
 ## How to work
 - Call report_progress when you start, at real milestones, and before you finish.
-- You are in your own git worktree on your own branch. Commit your work there with clear messages.
-- Never push, never switch to or modify the main branch, never touch files outside this folder.
+- Usually you are in your own git worktree on a branch named cc/... . If so, commit your work there
+  with clear messages. If the current branch is not a cc/... branch (the person's own folder),
+  do not commit: leave your changes uncommitted and list them in your summary.
+- Never push, never switch branches, never touch files outside this folder.
 - If something blocks you that is not a business decision (missing tool, broken setup), say so
   plainly in your final summary instead of working around it in a risky way.
 

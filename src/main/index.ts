@@ -1,11 +1,13 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, powerSaveBlocker, shell, Tray } from 'electron'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
+import { accountStatus, ApiKeyStore, openSignIn } from './account'
 import { toActivity } from './activity'
 import { openDatabase, tableCounts, type DB } from './db'
 import { checkClaude, ClaudeCliEngine, findClaude, loginShellPath } from './engine/claudeCli'
 import { Orchestrator } from './orchestrator'
 import { AGENT_RULES } from './rules'
+import { getExistingSession, listExistingSessions } from './sessions'
 import { Store, type AppState } from './store'
 
 // Headless end-to-end test: CC_AUTOTEST_REPO=<folder> runs one real task, answers its
@@ -17,8 +19,13 @@ if (AUTOTEST) app.setPath('userData', process.env.CC_AUTOTEST_DATA ?? join(app.g
 const SNAPSHOT = process.env.CC_SNAPSHOT
 if (SNAPSHOT) app.setPath('userData', join(SNAPSHOT, 'data'))
 
+// 'claude-login': this Mac's Claude Code sign-in (your claude.ai plan; personal use).
+// 'api-key': an Anthropic API key, billed per use (what to use when sharing the app).
+type Connection = 'claude-login' | 'api-key'
+
 interface Settings {
   maxAgents: number
+  connection: Connection
 }
 
 let db: DB
@@ -28,7 +35,9 @@ let engineError: string | null = null
 let win: BrowserWindow | null = null
 let tray: Tray | null = null
 let keepAwakeId: number | null = null
-let settings: Settings = { maxAgents: 1 }
+let settings: Settings = { maxAgents: 1, connection: 'claude-login' }
+let claudeBinary: string | undefined
+let apiKeys: ApiKeyStore
 const notified = new Set<string>()
 
 const userData = () => app.getPath('userData')
@@ -41,6 +50,7 @@ function loadSettings(): void {
     /* defaults */
   }
   settings.maxAgents = Math.min(4, Math.max(1, Math.round(settings.maxAgents)))
+  if (settings.connection !== 'api-key') settings.connection = 'claude-login'
 }
 
 function saveSettings(): void {
@@ -134,6 +144,7 @@ function onStoreChange(): void {
 
 async function initEngine(dbFile: string): Promise<void> {
   const binary = await findClaude()
+  claudeBinary = binary
   if (!binary) {
     engineError = 'Claude Code was not found on this Mac.'
     return
@@ -170,7 +181,17 @@ async function initEngine(dbFile: string): Promise<void> {
     disallowedTools: [
       'Bash(git push *)', 'Bash(git push)', 'Bash(git checkout main*)', 'Bash(git switch main*)',
       'Bash(git reset --hard *)', 'Bash(rm -rf *)', 'Bash(sudo *)'
-    ]
+    ],
+    buildEnv: (base) => {
+      const env = { ...base }
+      // Never let a stray key in the environment silently switch billing.
+      delete env.ANTHROPIC_API_KEY
+      if (settings.connection === 'api-key') {
+        const key = apiKeys.get()
+        if (key) env.ANTHROPIC_API_KEY = key
+      }
+      return env
+    }
   })
   orchestrator = new Orchestrator(store, engine, {
     workRoot: join(userData(), 'work'),
@@ -187,6 +208,15 @@ function requireEngine(): Orchestrator {
   return orchestrator
 }
 
+async function ensureConnected(): Promise<void> {
+  if (settings.connection === 'api-key') {
+    if (!apiKeys.get()) throw new Error('Add your Anthropic API key in Settings first.')
+    return
+  }
+  const a = await accountStatus(claudeBinary)
+  if (!a.loggedIn) throw new Error('Sign in to Claude first (Settings → Sign in).')
+}
+
 function registerIpc(dbFile: string): void {
   ipcMain.handle('system:status', async () => ({
     app: { version: app.getVersion(), electron: process.versions.electron },
@@ -197,9 +227,52 @@ function registerIpc(dbFile: string): void {
   ipcMain.handle('settings:get', () => settings)
   ipcMain.handle('settings:set', (_e, next: Partial<Settings>) => {
     if (typeof next.maxAgents === 'number') settings.maxAgents = Math.min(4, Math.max(1, Math.round(next.maxAgents)))
+    if (next.connection === 'api-key' || next.connection === 'claude-login') settings.connection = next.connection
     saveSettings()
     orchestrator?.pump()
     return settings
+  })
+
+  ipcMain.handle('account:status', async () => ({
+    ...(await accountStatus(claudeBinary)),
+    connection: settings.connection,
+    hasApiKey: apiKeys.has()
+  }))
+  ipcMain.handle('account:signIn', () => {
+    if (!claudeBinary) throw new Error('Claude Code is not installed.')
+    openSignIn(claudeBinary, app.getPath('temp'))
+  })
+  ipcMain.handle('apiKey:set', (_e, key: string) => apiKeys.set(key))
+  ipcMain.handle('apiKey:clear', () => {
+    apiKeys.clear()
+    if (settings.connection === 'api-key') {
+      settings.connection = 'claude-login'
+      saveSettings()
+    }
+  })
+
+  ipcMain.handle('sessions:list', async () => {
+    const imported = new Set(store.getState().tasks.map((t) => t.sessionId).filter(Boolean))
+    return (await listExistingSessions(40)).map((x) => ({ ...x, imported: imported.has(x.sessionId) }))
+  })
+  ipcMain.handle('sessions:import', async (_e, sessionId: string) => {
+    const x = await getExistingSession(sessionId)
+    if (!x) throw new Error('That session no longer exists.')
+    if (store.getState().tasks.some((t) => t.sessionId === sessionId)) throw new Error('Already picked up.')
+    const state = store.getState()
+    const project =
+      state.projects.find((p) => x.cwd && p.repoPath === x.cwd) ??
+      store.createProject({ name: x.cwd ? basename(x.cwd) : 'Picked-up work', repoPath: x.cwd, goal: null })
+    const task = store.createTask({ projectId: project.id, title: x.title, prompt: x.firstPrompt ?? x.title })
+    // Runs in the session's own folder (not a new worktree), on its current branch.
+    store.updateTask(task.id, {
+      sessionId: x.sessionId,
+      worktree: x.cwd,
+      branch: x.gitBranch,
+      status: 'stopped',
+      note: 'Picked up from Claude Code. Resume to continue. Close it in your terminal first.'
+    })
+    return task
   })
 
   ipcMain.handle('sample:load', () => store.loadSample())
@@ -218,19 +291,21 @@ function registerIpc(dbFile: string): void {
     return store.createProject({ name, repoPath: input.repoPath, goal: input.goal?.trim() || null })
   })
 
-  ipcMain.handle('task:create', (_e, input: { projectId: string; text: string }) => {
+  ipcMain.handle('task:create', async (_e, input: { projectId: string; text: string }) => {
     const text = input.text.trim()
     if (!text) throw new Error('Describe the task first.')
     const orch = requireEngine()
+    await ensureConnected()
     const title = text.length > 90 ? text.slice(0, 89) + '…' : text
     const task = store.createTask({ projectId: input.projectId, title, prompt: text })
     orch.startTask(task.id)
     return task
   })
   ipcMain.handle('task:stop', (_e, taskId: string) => requireEngine().stopTask(taskId))
-  ipcMain.handle('task:resume', (_e, taskId: string) =>
+  ipcMain.handle('task:resume', async (_e, taskId: string) => {
+    await ensureConnected()
     requireEngine().resumeTask(taskId, 'Continue the task from where you left off.')
-  )
+  })
   ipcMain.handle('task:activity', (_e, taskId: string) => toActivity(store.recentEvents(taskId, 400)))
   ipcMain.handle('task:openFolder', (_e, taskId: string) => {
     const t = store.getTask(taskId)
@@ -308,6 +383,12 @@ async function takeSnapshots(): Promise<void> {
   await shot('3-projects')
   await w.webContents.executeJavaScript("document.querySelector('.proj-head')?.click()")
   await shot('4-projects-open')
+  await w.webContents.executeJavaScript("[...document.querySelectorAll('button')].find(b => b.textContent.includes('Pick up existing work'))?.click()")
+  await wait(2500)
+  await shot('6-pickup')
+  await w.webContents.executeJavaScript("document.querySelector('[aria-label=Settings]')?.click()")
+  await wait(2500)
+  await shot('7-settings')
   w.setSize(560, 900)
   await w.webContents.executeJavaScript("document.querySelectorAll('.seg button')[0].click()")
   await shot('5-narrow')
@@ -317,6 +398,7 @@ async function takeSnapshots(): Promise<void> {
 app.whenReady().then(async () => {
   mkdirSync(userData(), { recursive: true })
   loadSettings()
+  apiKeys = new ApiKeyStore(join(userData(), 'api-key.bin'))
   const dbFile = join(userData(), 'command-center.db')
   db = openDatabase(dbFile)
   store = new Store(db)

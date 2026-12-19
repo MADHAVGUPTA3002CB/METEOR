@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
-import type { ActivityItem, AppState, Settings, Task } from '../../preload'
+import type { ActivityItem, AppState, Task } from '../../preload'
 import { ago, STATUS } from './lib'
+import PickUp from './PickUp'
 
 interface Props {
   state: AppState
@@ -14,18 +15,28 @@ interface Props {
 
 export default function Projects(props: Props) {
   const { state, openProjectId, setOpenProjectId, openTaskId, setOpenTaskId, showNewProject, setShowNewProject } = props
-  const [settings, setSettings] = useState<Settings | null>(null)
-  useEffect(() => {
-    window.cc.getSettings().then(setSettings)
-  }, [])
-  const hasSample = state.projects.some((p) => p.isSample)
+  const [showPickUp, setShowPickUp] = useState(false)
 
   return (
     <section aria-label="Projects" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
         <h1 className="serif" style={{ margin: 0, fontSize: 40 }}>Projects</h1>
-        {!showNewProject && <button className="primary" onClick={() => setShowNewProject(true)}>New project</button>}
+        <span style={{ display: 'flex', gap: 8 }}>
+          {!showPickUp && <button className="link" style={{ minHeight: 44, padding: '0 16px', borderRadius: 12 }} onClick={() => setShowPickUp(true)}>Pick up existing work</button>}
+          {!showNewProject && <button className="primary" onClick={() => setShowNewProject(true)}>New project</button>}
+        </span>
       </div>
+
+      {showPickUp && (
+        <PickUp
+          onClose={() => setShowPickUp(false)}
+          onImported={(taskId) => {
+            const t = state.tasks.find((x) => x.id === taskId)
+            if (t) setOpenProjectId(t.projectId)
+            setOpenTaskId(taskId)
+          }}
+        />
+      )}
 
       {showNewProject && <NewProject onDone={(id) => { setShowNewProject(false); if (id) setOpenProjectId(id) }} />}
 
@@ -75,25 +86,6 @@ export default function Projects(props: Props) {
         })}
       </div>
 
-      <div className="footer-tools">
-        <span>
-          <label>
-            Agents at once{' '}
-            <select
-              value={settings?.maxAgents ?? 1}
-              onChange={async (e) => setSettings(await window.cc.setSettings({ maxAgents: Number(e.target.value) }))}
-            >
-              {[1, 2, 3, 4].map((n) => <option key={n} value={n}>{n}</option>)}
-            </select>
-          </label>{' '}
-          · On the Pro plan, 1 is the safe choice; more agents use your limit faster.
-        </span>
-        {hasSample ? (
-          <button className="link" onClick={() => window.cc.clearSample()}>Remove sample data</button>
-        ) : (
-          <button className="link" onClick={() => window.cc.loadSample()}>Load sample data</button>
-        )}
-      </div>
     </section>
   )
 }

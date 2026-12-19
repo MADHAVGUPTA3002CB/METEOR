@@ -56,6 +56,8 @@ export interface ClaudeCliOptions {
   mcpConfigFor: (taskId: string) => string
   allowedTools: string[]
   disallowedTools: string[]
+  // Final say over the child's environment, e.g. adding or removing ANTHROPIC_API_KEY.
+  buildEnv: (base: NodeJS.ProcessEnv) => NodeJS.ProcessEnv
 }
 
 // One `claude -p` process per running task. Never --bare: bare mode ignores the claude.ai login.
@@ -114,7 +116,7 @@ export class ClaudeCliEngine implements Engine {
     ]
     const child = spawn(this.opts.binary, args, {
       cwd,
-      env: { ...process.env, PATH: this.opts.path },
+      env: this.opts.buildEnv({ ...process.env, PATH: this.opts.path }),
       stdio: ['ignore', 'pipe', 'pipe']
     })
     this.procs.set(taskId, child)

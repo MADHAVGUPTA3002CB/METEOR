@@ -101,12 +101,19 @@ and laptop sleep, and a waiting agent uses none of your plan.
 - Phase 2 + 3 done and tested end to end with a real agent: worktree per task, `claude -p` on the
   plan login, `request_decision` / `report_progress` via a local MCP server (`src/main/mcp/server.ts`),
   pause, answer, resume, finish. Main branch untouched; work committed on `cc/...` branch.
+- Added (2026-12-19): Settings screen; Claude account status and "Sign in to Claude" (runs Claude Code's
+  own `claude auth login` in Terminal; the app never sees the password); connection choice: your Claude
+  sign-in (personal use) or an Anthropic API key (encrypted with safeStorage; for sharing the app);
+  "Pick up existing work" lists past Claude Code sessions via the Agent SDK's `listSessions()` and adds
+  them as resumable tasks in their own folder; app icon; packaged as /Applications/Command Center.app
+  (ad-hoc signed, personal use), tested end to end with a real agent.
 - Phase 4 partly done: agents-at-once setting (default 1), queue, keep-awake while agents run,
   plan-limit notes, recovery after quit. Not yet tested: Stop, Resume after quit, plan-limit pause.
 
 ## How to run
 
-- `npm run dev` — run the app with live reload.
+- `npm run dev` — run the app with live reload (data in ~/Library/Application Support/command-center).
+- `npm run package` — build dist/mac-arm64/Command Center.app (data in ~/Library/Application Support/Command Center).
 - `CC_SNAPSHOT=<folder> npx electron .` — after `npm run build`: screenshots of each screen with sample data.
 - `CC_AUTOTEST_REPO=<repo> CC_AUTOTEST_PROMPT='…' npx electron .` — after `npm run build`: one real
   agent task end to end, answering decisions with the recommended option (uses plan usage).
@@ -115,7 +122,15 @@ and laptop sleep, and a waiting agent uses none of your plan.
 
 - Push on approval (agents can't push; the app should push the branch after you approve).
 - A Claude-written daily briefing (today's briefing is computed from task states).
-- Packaging into a real Command Center.app in /Applications.
+- Developer ID signing and notarization (needed before giving the app to other people).
+- A shared build that offers only the API-key connection (see "Sharing" below).
+
+## Sharing with other people
+
+Anthropic does not allow third-party products to offer claude.ai login (or its rate limits) without
+approval, and `claude -p` counts as the Agent SDK. So a copy given to others must connect with
+their own Anthropic API key (or their company's Claude access), not their claude.ai sign-in.
+Plan: a "shared" build flag that hides the claude.ai option, plus signing and notarization.
 
 ## To verify later
 

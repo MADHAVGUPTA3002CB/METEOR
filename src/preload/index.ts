@@ -12,6 +12,28 @@ export interface SystemStatus {
 
 export interface Settings {
   maxAgents: number
+  connection: 'claude-login' | 'api-key'
+}
+
+export interface Account {
+  loggedIn: boolean
+  authMethod?: string
+  subscriptionType?: string
+  email?: string
+  orgName?: string
+  error?: string
+  connection: Settings['connection']
+  hasApiKey: boolean
+}
+
+export interface ExistingSession {
+  sessionId: string
+  title: string
+  firstPrompt: string | null
+  cwd: string | null
+  gitBranch: string | null
+  lastModified: number
+  imported: boolean
 }
 
 const api = {
@@ -34,7 +56,13 @@ const api = {
   resumeTask: (id: string): Promise<void> => ipcRenderer.invoke('task:resume', id),
   activity: (id: string): Promise<ActivityItem[]> => ipcRenderer.invoke('task:activity', id),
   openFolder: (id: string): Promise<void> => ipcRenderer.invoke('task:openFolder', id),
-  decide: (id: string, choice: number): Promise<Decision> => ipcRenderer.invoke('decision:decide', id, choice)
+  decide: (id: string, choice: number): Promise<Decision> => ipcRenderer.invoke('decision:decide', id, choice),
+  account: (): Promise<Account> => ipcRenderer.invoke('account:status'),
+  signIn: (): Promise<void> => ipcRenderer.invoke('account:signIn'),
+  setApiKey: (key: string): Promise<void> => ipcRenderer.invoke('apiKey:set', key),
+  clearApiKey: (): Promise<void> => ipcRenderer.invoke('apiKey:clear'),
+  listSessions: (): Promise<ExistingSession[]> => ipcRenderer.invoke('sessions:list'),
+  importSession: (id: string): Promise<Task> => ipcRenderer.invoke('sessions:import', id)
 }
 
 contextBridge.exposeInMainWorld('cc', api)

@@ -33,3 +33,7 @@ const WORDS = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eig
 export const countWord = (n: number) => WORDS[n] ?? String(n)
 
 export const isToday = (s: string | null) => !!s && parseDbTime(s).toDateString() === new Date().toDateString()
+
+// "Error invoking remote method 'x': Error: message" -> "message"
+export const cleanError = (e: unknown) =>
+  String(e).replace(/^Error: /, '').replace(/^Error invoking remote method '[^']+': /, '').replace(/^Error: /, '')

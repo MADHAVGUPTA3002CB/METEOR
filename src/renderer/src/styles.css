@@ -14,6 +14,7 @@
 html, body, #root { height: 100%; }
 body { margin: 0; background: var(--ground); color: var(--ink); font-family: var(--sans); font-size: 15px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
 button { font: inherit; }
+input[type=radio], input[type=checkbox] { accent-color: var(--accent); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .titlebar { height: 52px; -webkit-app-region: drag; display: flex; align-items: center; justify-content: center; border-bottom: 1px solid var(--line); }

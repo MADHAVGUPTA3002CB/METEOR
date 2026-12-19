@@ -8,7 +8,8 @@
     "build": "electron-vite build",
     "start": "electron-vite preview",
     "typecheck": "tsc --noEmit",
-    "rebuild:native": "electron-rebuild -f -w better-sqlite3"
+    "rebuild:native": "electron-rebuild -f -w better-sqlite3",
+    "package": "electron-vite build && electron-builder --mac dir"
   },
   "type": "commonjs",
   "devDependencies": {
@@ -19,18 +20,48 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
     "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
     "typescript": "^7.1.2",
     "vite": "^8.4.4"
   },
   "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.353",
     "better-sqlite3": "^13.2.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
   "allowScripts": {
     "better-sqlite3@13.2.0": true,
-    "fsevents@2.3.3": true
+    "fsevents@2.3.3": true,
+    "electron-winstaller": false
   },
-  "private": true
+  "private": true,
+  "build": {
+    "appId": "com.madhavgupta.commandcenter",
+    "productName": "Command Center",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "out/**",
+      "package.json",
+      "!node_modules/@anthropic-ai/claude-agent-sdk-darwin-*/**"
+    ],
+    "asar": false,
+    "mac": {
+      "target": [
+        "dir"
+      ],
+      "icon": "build/icon.png",
+      "category": "public.app-category.productivity",
+      "identity": "-",
+      "extendInfo": {
+        "LSUIElement": false,
+        "NSHumanReadableCopyright": "Personal use"
+      },
+      "hardenedRuntime": false
+    }
+  }
 }
