@@ -75,6 +75,181 @@ const TOOLS = [
 
 type Json = Record<string, unknown>
 
+// 'worker' does the task; 'reviewer' only reviews it (separate session, cannot edit).
+const ROLE = process.env.CC_ROLE === 'reviewer' ? 'reviewer' : 'worker'
+
+const RISK = { type: 'string', enum: ['low', 'medium', 'high'] }
+const ROUTINE_TOOLS = [
+  {
+    name: 'submit_plan',
+    description:
+      'Before changing any file, submit your plan. Small, low-risk plans go ahead at once; others go to the person ' +
+      'for approval, and then you must end your turn without changing files. Be honest about size and risk.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        summary: { type: 'string', description: 'What you will do and why, in 1-3 plain sentences.' },
+        steps: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 12, description: 'The approach, step by step.' },
+        files: { type: 'array', items: { type: 'string' }, maxItems: 40, description: 'Files you expect to change or add.' },
+        risks: { type: 'array', items: { type: 'string' }, maxItems: 10, description: 'What could go wrong or break, and how you will guard against it.' },
+        test_plan: { type: 'string', description: 'How you will prove it works: which tests you add or run.' },
+        size: { type: 'string', enum: ['small', 'medium', 'large'], description: 'small: a few lines in 1-2 files. large: many files or a new subsystem.' },
+        risk: { ...RISK, description: 'low: easy to undo, no data, money or security impact. high: data, money, security, or public API impact.' },
+        areas: {
+          type: 'array',
+          items: { type: 'string', enum: ['api', 'database', 'payments', 'security', 'performance', 'concurrency', 'config', 'ui', 'docs', 'tests', 'other'] },
+          description: 'Which sensitive areas this touches.'
+        }
+      },
+      required: ['summary', 'steps', 'files', 'risks', 'test_plan', 'size', 'risk', 'areas'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'finish_task',
+    description:
+      'Call this last, when the work is done and committed, to hand it over. Command Center then runs the ' +
+      "project's checks itself and may send a reviewer; you may be resumed with their findings. Write for a " +
+      'person who did not watch you work.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        summary: { type: 'string', description: 'What changed and why, in plain language, 2-4 sentences.' },
+        changes: {
+          type: 'array',
+          items: { type: 'object', properties: { file: { type: 'string' }, why: { type: 'string' } }, required: ['file', 'why'], additionalProperties: false },
+          maxItems: 40
+        },
+        how_to_test: { type: 'string', description: 'Steps a person can follow to check it themselves.' },
+        risk: { ...RISK, description: 'Risk of this change now that it is done.' },
+        risks_remaining: { type: 'array', items: { type: 'string' }, maxItems: 10, description: 'Anything not covered, follow-ups, assumptions.' },
+        pr_title: { type: 'string' },
+        pr_description: { type: 'string', description: 'A ready pull request description (markdown).' }
+      },
+      required: ['summary', 'changes', 'how_to_test', 'risk', 'risks_remaining', 'pr_title', 'pr_description'],
+      additionalProperties: false
+    }
+  }
+]
+
+const REVIEW_TOOL = {
+  name: 'report_review',
+  description: 'Report your review. Call it exactly once, at the end.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      verdict: { type: 'string', enum: ['approve', 'changes'], description: 'changes only if there is at least one must-fix finding.' },
+      summary: { type: 'string', description: 'Your overall view in 1-3 sentences.' },
+      findings: {
+        type: 'array',
+        maxItems: 20,
+        items: {
+          type: 'object',
+          properties: {
+            severity: { type: 'string', enum: ['must-fix', 'should-fix', 'nit'], description: 'must-fix: a bug, broken behaviour, missing required change, or security/data risk.' },
+            file: { type: 'string' },
+            issue: { type: 'string' },
+            suggestion: { type: 'string' }
+          },
+          required: ['severity', 'issue'],
+          additionalProperties: false
+        }
+      }
+    },
+    required: ['verdict', 'summary', 'findings'],
+    additionalProperties: false
+  }
+}
+
+const SENSITIVE = ['database', 'payments', 'security']
+const strArr = (v: unknown, max = 40) => (Array.isArray(v) ? v.map((x) => String(x)).slice(0, max) : [])
+
+function callRoutineTool(name: string, args: Json): Json | null {
+  if (name === 'submit_plan') {
+    const plan = {
+      summary: String(args.summary ?? ''),
+      steps: strArr(args.steps, 12),
+      files: strArr(args.files),
+      risks: strArr(args.risks, 10),
+      testPlan: String(args.test_plan ?? ''),
+      size: ['small', 'medium', 'large'].includes(String(args.size)) ? String(args.size) : 'medium',
+      risk: ['low', 'medium', 'high'].includes(String(args.risk)) ? String(args.risk) : 'medium',
+      areas: strArr(args.areas, 11),
+      autoApproved: false
+    }
+    plan.autoApproved = plan.size === 'small' && plan.risk === 'low' && !plan.areas.some((a) => SENSITIVE.includes(a))
+    db.prepare("UPDATE tasks SET plan = ?, risk = ?, note = ?, updated_at = datetime('now') WHERE id = ?").run(
+      JSON.stringify(plan),
+      plan.risk,
+      plan.autoApproved ? `Plan: ${plan.summary.slice(0, 150)}` : 'Waiting on you: approve the plan',
+      TASK_ID
+    )
+    if (plan.autoApproved) return text('Plan recorded. It is small and low-risk, so it is approved: go ahead.')
+    // Replace any older plan card still open for this task.
+    db.prepare("UPDATE decisions SET status = 'cancelled' WHERE task_id = ? AND kind = 'plan' AND status = 'open'").run(TASK_ID)
+    db.prepare(
+      "INSERT INTO decisions (id, task_id, question, context, options, recommended, unblocks, kind) VALUES (?, ?, ?, ?, ?, 0, ?, 'plan')"
+    ).run(
+      randomUUID(),
+      TASK_ID,
+      'Approve the plan?',
+      plan.summary,
+      JSON.stringify([
+        { label: 'Approve plan', tradeoff: 'The agent goes ahead as planned.' },
+        { label: 'Change the plan', tradeoff: 'Tell the agent what to do differently.' }
+      ]),
+      'All the work on this task'
+    )
+    return text(
+      'Plan sent to the person for approval. Do not change any files yet. End your turn now with a one-sentence ' +
+        'summary. You will be resumed with their answer.'
+    )
+  }
+  if (name === 'finish_task') {
+    const handover = {
+      summary: String(args.summary ?? ''),
+      changes: Array.isArray(args.changes) ? (args.changes as Json[]).slice(0, 40).map((c) => ({ file: String(c.file ?? ''), why: String(c.why ?? '') })) : [],
+      howToTest: String(args.how_to_test ?? ''),
+      risk: ['low', 'medium', 'high'].includes(String(args.risk)) ? String(args.risk) : 'medium',
+      risksRemaining: strArr(args.risks_remaining, 10),
+      prTitle: String(args.pr_title ?? ''),
+      prDescription: String(args.pr_description ?? '').slice(0, 20000)
+    }
+    // The task's risk is the higher of the plan's and the handover's.
+    const levels = ['low', 'medium', 'high']
+    const planRow = db.prepare('SELECT plan FROM tasks WHERE id = ?').get(TASK_ID) as { plan?: string } | undefined
+    const planRisk = planRow?.plan ? (JSON.parse(planRow.plan).risk as string) : 'low'
+    const taskRisk = levels[Math.max(levels.indexOf(planRisk), levels.indexOf(handover.risk))] ?? handover.risk
+    db.prepare("UPDATE tasks SET handover = ?, risk = ?, percent = 95, note = ?, updated_at = datetime('now') WHERE id = ?").run(
+      JSON.stringify(handover),
+      taskRisk,
+      'Handed over; checking the work',
+      TASK_ID
+    )
+    return text(
+      "Handover recorded. Command Center will now run the project's checks and may ask a reviewer to look. " +
+        'End your turn now with a one-sentence summary.'
+    )
+  }
+  if (name === 'report_review') {
+    const findings = Array.isArray(args.findings)
+      ? (args.findings as Json[]).slice(0, 20).map((f) => ({
+          severity: ['must-fix', 'should-fix', 'nit'].includes(String(f.severity)) ? String(f.severity) : 'should-fix',
+          file: f.file ? String(f.file) : undefined,
+          issue: String(f.issue ?? ''),
+          suggestion: f.suggestion ? String(f.suggestion) : undefined
+        }))
+      : []
+    const verdict = findings.some((f) => f.severity === 'must-fix') ? 'changes' : 'approve'
+    db.prepare("UPDATE tasks SET review = ?, updated_at = datetime('now') WHERE id = ?").run(
+      JSON.stringify({ verdict, summary: String(args.summary ?? ''), findings }),
+      TASK_ID
+    )
+    return text('Review recorded. End your turn now.')
+  }
+  return null
+}
+
 // ---- Helper models, through the app (CC_BRIDGE socket + CC_BRIDGE_TOKEN) ----
 const BRIDGE = process.env.CC_BRIDGE
 const BRIDGE_TOKEN = process.env.CC_BRIDGE_TOKEN ?? ''
@@ -272,6 +447,10 @@ function text(t: string, isError = false): Json {
 }
 
 async function callTool(name: string, args: Json): Promise<Json> {
+  const allowed = new Set(ROLE === 'reviewer' ? ['report_review', ...REPO_TOOLS.map((t) => t.name)] : null)
+  if (ROLE === 'reviewer' && !allowed.has(name)) return text('Not available to reviewers.', true)
+  const routine = callRoutineTool(name, args)
+  if (routine) return routine
   const repo = await callRepoTool(name, args)
   if (repo) return repo
   if (name === 'delegate_to_model') {
@@ -334,7 +513,12 @@ async function handle(msg: Json): Promise<Json | undefined> {
         {
           const models = await availableModels()
           const repoTools = CONTEXT_FILE && existsSync(CONTEXT_FILE) ? REPO_TOOLS : REPO_TOOLS.filter((t) => t.name === 'related_files' || t.name === 'recent_changes')
-          result = { tools: [...TOOLS, ...repoTools, ...(models.length ? [delegateTool(models)] : [])] }
+          result = {
+            tools:
+              ROLE === 'reviewer'
+                ? [REVIEW_TOOL, ...repoTools]
+                : [...TOOLS, ...ROUTINE_TOOLS, ...repoTools, ...(models.length ? [delegateTool(models)] : [])]
+          }
         }
         break
       case 'tools/call':

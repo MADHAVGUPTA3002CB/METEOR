@@ -3,6 +3,8 @@ import type { ActivityItem, AppState, Task } from '../../preload'
 import { ago, STATUS } from './lib'
 import PickUp from './PickUp'
 import RepoContext from './RepoContext'
+import TaskDetails from './TaskDetails'
+import { RiskBadge } from './PlanCard'
 
 interface Props {
   state: AppState
@@ -99,7 +101,9 @@ function segColor(t: Task, color: string): string {
 }
 
 function TaskRow({ task, open, onToggle }: { task: Task; open: boolean; onToggle: () => void }) {
-  const s = STATUS[task.status]
+  const base = STATUS[task.status]
+  const STAGE: Record<string, string> = { checking: 'Checking', reviewing: 'In review', fixing: 'Fixing' }
+  const s = task.status === 'running' && task.stage && STAGE[task.stage] ? { ...base, label: STAGE[task.stage] } : base
   const sample = task.id.startsWith('sample-')
   return (
     <div className="task" id={`task-${task.id}`}>
@@ -107,19 +111,20 @@ function TaskRow({ task, open, onToggle }: { task: Task; open: boolean; onToggle
         <span style={{ display: 'flex', flexDirection: 'column', minWidth: 0, flex: '1 1 260px' }}>
           <span style={{ fontWeight: 500 }}>{task.title}</span>
           {task.note && <span className="small muted" style={{ overflowWrap: 'anywhere' }}>{task.note}</span>}
-          <span className="small muted">
-            {task.branch ? `Branch ${task.branch} · ` : ''}updated {ago(task.updatedAt)}
+          <span className="small muted" style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+            <span>{task.branch ? `Branch ${task.branch} · ` : ''}updated {ago(task.updatedAt)}</span>
+            {task.risk && !sample && <RiskBadge risk={task.risk} />}
           </span>
         </span>
         <span className="status" style={{ color: s.fg }}>
           <span className="pdot" style={{ width: 7, height: 7, background: s.dot }} />
           {s.label}
-          {task.status === 'running' && task.percent != null ? ` · ${task.percent}%` : ''}
+          {task.status === 'running' && task.percent != null && !task.stage?.match(/checking|reviewing/) ? ` · ${task.percent}%` : ''}
         </span>
       </div>
       {!sample && (
         <div className="actions">
-          <button className="link" onClick={onToggle} aria-expanded={open}>{open ? 'Hide activity' : 'Activity'}</button>
+          <button className="link" onClick={onToggle} aria-expanded={open}>{open ? 'Hide details' : task.handover ? 'Handover' : 'Details'}</button>
           {(task.status === 'running' || task.status === 'queued') && (
             <button className="link" onClick={() => window.cc.stopTask(task.id)}>Stop</button>
           )}
@@ -129,38 +134,7 @@ function TaskRow({ task, open, onToggle }: { task: Task; open: boolean; onToggle
           {task.worktree && <button className="link" onClick={() => window.cc.openFolder(task.id)}>Open folder</button>}
         </div>
       )}
-      {open && <Activity task={task} />}
-    </div>
-  )
-}
-
-const KIND_LABEL: Record<ActivityItem['kind'], string> = {
-  say: 'Claude',
-  tool: 'Action',
-  decision: 'Asked',
-  progress: 'Progress',
-  result: 'Summary',
-  error: 'Problem',
-  info: 'Info'
-}
-
-function Activity({ task }: { task: Task }) {
-  const [items, setItems] = useState<ActivityItem[] | null>(null)
-  useEffect(() => {
-    window.cc.activity(task.id).then(setItems)
-  }, [task.id, task.updatedAt, task.status])
-  if (!items) return <div className="activity muted">Loading…</div>
-  if (!items.length) return <div className="activity muted">No activity yet.</div>
-  return (
-    <div className="activity">
-      <ul>
-        {items.map((a, i) => (
-          <li key={i}>
-            <span className="kind" style={{ color: a.kind === 'error' ? '#9B3A33' : undefined }}>{KIND_LABEL[a.kind]}</span>
-            <span style={{ overflowWrap: 'anywhere' }}>{a.text}</span>
-          </li>
-        ))}
-      </ul>
+      {open && <TaskDetails task={task} />}
     </div>
   )
 }

@@ -55,7 +55,7 @@ export interface ClaudeCliOptions {
   // Inline JSON for --mcp-config, built per task so the tools know which task they belong to.
   mcpConfigFor: (taskId: string) => string
   allowedToolsFor: (taskId: string) => string[]
-  disallowedTools: string[]
+  disallowedToolsFor: (taskId: string) => string[]
   // Final say over the child's environment, e.g. adding or removing ANTHROPIC_API_KEY.
   buildEnv: (base: NodeJS.ProcessEnv) => NodeJS.ProcessEnv
 }
@@ -112,7 +112,7 @@ export class ClaudeCliEngine implements Engine {
       '--append-system-prompt-file', this.opts.promptFileFor(taskId),
       '--mcp-config', this.opts.mcpConfigFor(taskId),
       '--allowedTools', this.opts.allowedToolsFor(taskId).join(','),
-      '--disallowedTools', this.opts.disallowedTools.join(',')
+      '--disallowedTools', this.opts.disallowedToolsFor(taskId).join(',')
     ]
     const child = spawn(this.opts.binary, args, {
       cwd,

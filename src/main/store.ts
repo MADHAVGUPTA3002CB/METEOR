@@ -24,6 +24,60 @@ export interface Task {
   branch: string | null
   prompt: string | null
   updatedAt: string
+  stage: TaskStage | null
+  risk: Risk | null
+  plan: TaskPlan | null
+  checks: CheckResult[] | null
+  review: ReviewResult | null
+  handover: Handover | null
+  fixRounds: number
+  baseCommit: string | null
+}
+
+export type TaskStage = 'work' | 'checking' | 'reviewing' | 'fixing'
+export type Risk = 'low' | 'medium' | 'high'
+
+export interface TaskPlan {
+  summary: string
+  steps: string[]
+  files: string[]
+  risks: string[]
+  testPlan: string
+  size: 'small' | 'medium' | 'large'
+  risk: Risk
+  areas: string[]
+  autoApproved: boolean
+}
+
+export interface CheckResult {
+  name: string
+  command: string
+  ok: boolean
+  ms: number
+  output: string // tail of the output
+}
+
+export interface ReviewFinding {
+  severity: 'must-fix' | 'should-fix' | 'nit'
+  file?: string
+  issue: string
+  suggestion?: string
+}
+
+export interface ReviewResult {
+  verdict: 'approve' | 'changes'
+  summary: string
+  findings: ReviewFinding[]
+}
+
+export interface Handover {
+  summary: string
+  changes: { file: string; why: string }[]
+  howToTest: string
+  risk: Risk
+  risksRemaining: string[]
+  prTitle: string
+  prDescription: string
 }
 
 export interface DecisionOption {
@@ -45,6 +99,8 @@ export interface Decision {
   decidedAt: string | null
   delivered: boolean
   createdAt: string
+  kind: 'question' | 'plan'
+  note: string | null
 }
 
 export interface AppState {
@@ -77,8 +133,25 @@ const toTask = (r: Row): Task => ({
   worktree: (r.worktree as string) ?? null,
   branch: (r.branch as string) ?? null,
   prompt: (r.prompt as string) ?? null,
-  updatedAt: r.updated_at as string
+  updatedAt: r.updated_at as string,
+  stage: (r.stage as TaskStage) ?? null,
+  risk: (r.risk as Risk) ?? null,
+  plan: parseJson(r.plan),
+  checks: parseJson(r.checks),
+  review: parseJson(r.review),
+  handover: parseJson(r.handover),
+  fixRounds: (r.fix_rounds as number) ?? 0,
+  baseCommit: (r.base_commit as string) ?? null
 })
+
+function parseJson<T>(v: unknown): T | null {
+  if (typeof v !== 'string' || !v) return null
+  try {
+    return JSON.parse(v) as T
+  } catch {
+    return null
+  }
+}
 
 const toDecision = (r: Row): Decision => ({
   id: r.id as string,
@@ -93,7 +166,9 @@ const toDecision = (r: Row): Decision => ({
   choice: (r.choice as number) ?? null,
   decidedAt: (r.decided_at as string) ?? null,
   delivered: Boolean(r.delivered),
-  createdAt: r.created_at as string
+  createdAt: r.created_at as string,
+  kind: ((r.kind as string) === 'plan' ? 'plan' : 'question') as Decision['kind'],
+  note: (r.note as string) ?? null
 })
 
 export class Store {
@@ -161,32 +236,48 @@ export class Store {
     return this.getTask(id)!
   }
 
-  updateTask(id: string, fields: Partial<Pick<Task, 'status' | 'note' | 'percent' | 'sessionId' | 'worktree' | 'branch'>>): void {
+  updateTask(
+    id: string,
+    fields: Partial<
+      Pick<Task, 'status' | 'note' | 'percent' | 'sessionId' | 'worktree' | 'branch' | 'stage' | 'risk' | 'plan' | 'checks' | 'review' | 'handover' | 'fixRounds' | 'baseCommit'>
+    >
+  ): void {
     const cols: Record<string, string> = {
       status: 'status',
       note: 'note',
       percent: 'percent',
       sessionId: 'session_id',
       worktree: 'worktree',
-      branch: 'branch'
+      branch: 'branch',
+      stage: 'stage',
+      risk: 'risk',
+      plan: 'plan',
+      checks: 'checks',
+      review: 'review',
+      handover: 'handover',
+      fixRounds: 'fix_rounds',
+      baseCommit: 'base_commit'
     }
+    const json = new Set(['plan', 'checks', 'review', 'handover'])
     const sets: string[] = []
     const vals: unknown[] = []
     for (const [k, v] of Object.entries(fields)) {
       if (v === undefined) continue
       sets.push(`${cols[k]} = ?`)
-      vals.push(v)
+      vals.push(json.has(k) && v !== null ? JSON.stringify(v) : v)
     }
     if (!sets.length) return
     this.db.prepare(`UPDATE tasks SET ${sets.join(', ')}, updated_at = datetime('now') WHERE id = ?`).run(...vals, id)
     this.changed()
   }
 
-  createDecision(input: Omit<Decision, 'id' | 'status' | 'choice' | 'decidedAt' | 'delivered' | 'createdAt'>): Decision {
+  createDecision(
+    input: Omit<Decision, 'id' | 'status' | 'choice' | 'decidedAt' | 'delivered' | 'createdAt' | 'kind' | 'note'> & { kind?: Decision['kind'] }
+  ): Decision {
     const id = randomUUID()
     this.db
       .prepare(
-        'INSERT INTO decisions (id, task_id, session_id, question, context, options, recommended, unblocks) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+        'INSERT INTO decisions (id, task_id, session_id, question, context, options, recommended, unblocks, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
       )
       .run(
         id,
@@ -196,20 +287,21 @@ export class Store {
         input.context,
         JSON.stringify(input.options),
         input.recommended,
-        input.unblocks
+        input.unblocks,
+        input.kind ?? 'question'
       )
     this.changed()
     return this.getDecision(id)!
   }
 
-  decide(id: string, choice: number): Decision {
+  decide(id: string, choice: number, note?: string): Decision {
     const d = this.getDecision(id)
     if (!d) throw new Error('Decision not found')
     if (d.status !== 'open') throw new Error('Decision already closed')
     if (!Number.isInteger(choice) || choice < 0 || choice >= d.options.length) throw new Error('Invalid choice')
     this.db
-      .prepare("UPDATE decisions SET status = 'decided', choice = ?, decided_at = datetime('now') WHERE id = ?")
-      .run(choice, id)
+      .prepare("UPDATE decisions SET status = 'decided', choice = ?, note = ?, decided_at = datetime('now') WHERE id = ?")
+      .run(choice, note?.trim() ? note.trim().slice(0, 2000) : null, id)
     this.changed()
     return this.getDecision(id)!
   }

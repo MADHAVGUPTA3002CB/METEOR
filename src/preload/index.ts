@@ -1,8 +1,8 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import type { ActivityItem } from '../main/activity'
-import type { AppState, Decision, Project, Task } from '../main/store'
+import type { AppState, CheckResult, Decision, Handover, Project, ReviewResult, Risk, Task, TaskPlan } from '../main/store'
 
-export type { ActivityItem, AppState, Decision, Project, Task }
+export type { ActivityItem, AppState, CheckResult, Decision, Handover, Project, ReviewResult, Risk, Task, TaskPlan }
 
 export interface SystemStatus {
   app: { version: string; electron: string }
@@ -59,6 +59,14 @@ export interface ContextSummary {
   error?: string
 }
 
+export interface TaskDiff {
+  base: string
+  stat: string
+  diff: string
+  untracked: string[]
+  truncated: boolean
+}
+
 const api = {
   status: (): Promise<SystemStatus> => ipcRenderer.invoke('system:status'),
   getState: (): Promise<AppState> => ipcRenderer.invoke('state:get'),
@@ -79,7 +87,8 @@ const api = {
   resumeTask: (id: string): Promise<void> => ipcRenderer.invoke('task:resume', id),
   activity: (id: string): Promise<ActivityItem[]> => ipcRenderer.invoke('task:activity', id),
   openFolder: (id: string): Promise<void> => ipcRenderer.invoke('task:openFolder', id),
-  decide: (id: string, choice: number): Promise<Decision> => ipcRenderer.invoke('decision:decide', id, choice),
+  decide: (id: string, choice: number, note?: string): Promise<Decision> => ipcRenderer.invoke('decision:decide', id, choice, note),
+  diff: (taskId: string): Promise<TaskDiff | null> => ipcRenderer.invoke('task:diff', taskId),
   account: (): Promise<Account> => ipcRenderer.invoke('account:status'),
   signIn: (): Promise<void> => ipcRenderer.invoke('account:signIn'),
   setApiKey: (key: string): Promise<void> => ipcRenderer.invoke('apiKey:set', key),

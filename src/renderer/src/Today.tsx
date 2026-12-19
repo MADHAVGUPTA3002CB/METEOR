@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { AppState } from '../../preload'
-import { ago, countWord, isToday, STATUS } from './lib'
+import { ago, cleanError, countWord, isToday, STATUS } from './lib'
+import PlanCard from './PlanCard'
 
 export default function Today({ state, onOpenTask }: { state: AppState; onOpenTask: (taskId: string) => void }) {
   const open = state.decisions.filter((d) => d.status === 'open')
@@ -8,6 +9,8 @@ export default function Today({ state, onOpenTask }: { state: AppState; onOpenTa
   const [picks, setPicks] = useState<Record<string, number>>({})
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [notes, setNotes] = useState<Record<string, string>>({})
+  const [noteOpen, setNoteOpen] = useState(false)
 
   const cur = open.find((d) => d.id === focusId) ?? open[0] ?? null
   useEffect(() => {
@@ -31,10 +34,11 @@ export default function Today({ state, onOpenTask }: { state: AppState; onOpenTa
     const i = open.indexOf(cur)
     const next = open.filter((d) => d.id !== cur.id)[i] ?? open.filter((d) => d.id !== cur.id)[0]
     try {
-      await window.cc.decide(cur.id, pick)
+      await window.cc.decide(cur.id, pick, notes[cur.id])
       setFocusId(next?.id ?? null)
+      setNoteOpen(false)
     } catch (e) {
-      setError(String(e))
+      setError(cleanError(e))
     } finally {
       setBusy(false)
     }
@@ -82,6 +86,18 @@ export default function Today({ state, onOpenTask }: { state: AppState; onOpenTa
                 </button>
               </div>
             </div>
+            {cur.kind === 'plan' ? (
+              <PlanCard
+                key={cur.id}
+                decision={cur}
+                task={taskOf(cur.taskId)}
+                onDone={() => {
+                  const rest = open.filter((d) => d.id !== cur.id)
+                  setFocusId(rest[0]?.id ?? null)
+                }}
+              />
+            ) : (
+              <>
             <div>
               <h2 className="question">{cur.question}</h2>
               {cur.context && <p className="context">{cur.context}</p>}
@@ -106,6 +122,21 @@ export default function Today({ state, onOpenTask }: { state: AppState; onOpenTa
                 </button>
               ))}
             </div>
+            {noteOpen ? (
+              <label className="small" style={{ display: 'grid', gap: 6 }}>
+                Note for the agent (optional)
+                <textarea
+                  value={notes[cur.id] ?? ''}
+                  onChange={(e) => setNotes((n) => ({ ...n, [cur.id]: e.target.value }))}
+                  rows={2}
+                  style={{ font: 'inherit', padding: 10, borderRadius: 10, border: '1px solid var(--line)', resize: 'vertical' }}
+                />
+              </label>
+            ) : (
+              <button className="plain small muted" style={{ alignSelf: 'flex-start', textDecoration: 'underline' }} onClick={() => setNoteOpen(true)}>
+                Add a note
+              </button>
+            )}
             <div className="focus-foot">
               <span className="small muted">
                 {cur.unblocks ? <>Unblocks: <span style={{ color: 'var(--ink)', fontWeight: 500 }}>{cur.unblocks}</span> · </> : null}
@@ -118,6 +149,8 @@ export default function Today({ state, onOpenTask }: { state: AppState; onOpenTa
               </button>
             </div>
             {error && <p className="err">{error}</p>}
+              </>
+            )}
           </article>
         ) : (
           <div className="clear">

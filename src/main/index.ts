@@ -4,11 +4,12 @@ import { basename, join } from 'node:path'
 import { accountStatus, ApiKeyStore, openSignIn } from './account'
 import { bridgeSocketPath, startBridge, type Bridge } from './bridge'
 import { ContextManager } from './context/manager'
+import { changedLines, readDiff, reviewPrompt, REVIEWER_RULES, runChecks } from './routine'
 import { Models } from './models'
 import { toActivity } from './activity'
 import { openDatabase, tableCounts, type DB } from './db'
 import { checkClaude, ClaudeCliEngine, findClaude, loginShellPath } from './engine/claudeCli'
-import { Orchestrator } from './orchestrator'
+import { Orchestrator, realTaskId } from './orchestrator'
 import { AGENT_RULES } from './rules'
 import { getExistingSession, listExistingSessions } from './sessions'
 import { Store, type AppState } from './store'
@@ -176,6 +177,8 @@ async function initEngine(dbFile: string): Promise<void> {
     'mcp__cc__request_decision',
     'mcp__cc__report_progress',
     'mcp__cc__delegate_to_model',
+    'mcp__cc__submit_plan',
+    'mcp__cc__finish_task',
     'mcp__cc__repo_map',
     'mcp__cc__find_symbol',
     'mcp__cc__related_files',
@@ -188,20 +191,45 @@ async function initEngine(dbFile: string): Promise<void> {
     'Bash(git branch *)', 'Bash(git show *)', 'Bash(git blame *)',
     'Bash(ls *)', 'Bash(mkdir *)', 'Bash(cat *)', 'Bash(grep *)', 'Bash(rg *)', 'Bash(find *)'
   ]
+  const baseDisallowed = [
+    'Bash(git push *)', 'Bash(git push)', 'Bash(git checkout main*)', 'Bash(git switch main*)',
+    'Bash(git reset --hard *)', 'Bash(rm -rf *)', 'Bash(sudo *)'
+  ]
+  const shellPath = await loginShellPath()
   const engine = new ClaudeCliEngine({
     binary,
-    path: await loginShellPath(),
-    promptFileFor: (taskId) => {
-      const f = context.promptFileFor(taskId)
+    path: shellPath,
+    promptFileFor: (engineId) => {
+      if (engineId !== realTaskId(engineId)) {
+        const f = context.promptFileFor(engineId.replace('::', '-'))
+        writeFileSync(f, REVIEWER_RULES)
+        return f
+      }
+      const f = context.promptFileFor(engineId)
       if (!existsSync(f)) writeFileSync(f, AGENT_RULES) // e.g. a task resumed before it was ever prepared
       return f
     },
-    allowedToolsFor: (taskId) => {
-      const task = store.getTask(taskId)
-      return [...new Set([...baseAllowed, ...(task ? context.allowedToolsFor(task) : [])])]
+    allowedToolsFor: (engineId) => {
+      const task = store.getTask(realTaskId(engineId))
+      const projectTools = task ? context.allowedToolsFor(task) : []
+      if (engineId !== realTaskId(engineId)) {
+        // Reviewers read and run checks; they cannot change anything.
+        return [
+          'mcp__cc__report_review', 'mcp__cc__repo_map', 'mcp__cc__find_symbol', 'mcp__cc__related_files', 'mcp__cc__recent_changes',
+          'Bash(git diff *)', 'Bash(git log *)', 'Bash(git show *)', 'Bash(git status *)', 'Bash(git blame *)',
+          'Bash(ls *)', 'Bash(cat *)', 'Bash(grep *)', 'Bash(rg *)', 'Bash(find *)',
+          ...projectTools
+        ]
+      }
+      return [...new Set([...baseAllowed, ...projectTools])]
     },
-    mcpConfigFor: (taskId) =>
-      JSON.stringify({
+    disallowedToolsFor: (engineId) =>
+      engineId !== realTaskId(engineId)
+        ? [...baseDisallowed, 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash(git commit *)', 'Bash(git add *)', 'Bash(git stash *)', 'Bash(git checkout *)']
+        : baseDisallowed,
+    mcpConfigFor: (engineId) => {
+      const taskId = realTaskId(engineId)
+      return JSON.stringify({
         mcpServers: {
           cc: {
             type: 'stdio',
@@ -211,6 +239,7 @@ async function initEngine(dbFile: string): Promise<void> {
               ELECTRON_RUN_AS_NODE: '1',
               CC_DB: dbFile,
               CC_TASK_ID: taskId,
+              CC_ROLE: engineId === taskId ? 'worker' : 'reviewer',
               CC_TASK_CWD: store.getTask(taskId)?.worktree ?? '',
               CC_CONTEXT: (() => {
                 const t = store.getTask(taskId)
@@ -220,11 +249,8 @@ async function initEngine(dbFile: string): Promise<void> {
             }
           }
         }
-      }),
-    disallowedTools: [
-      'Bash(git push *)', 'Bash(git push)', 'Bash(git checkout main*)', 'Bash(git switch main*)',
-      'Bash(git reset --hard *)', 'Bash(rm -rf *)', 'Bash(sudo *)'
-    ],
+      })
+    },
     buildEnv: (base) => {
       const env = { ...base }
       // Never let a stray key in the environment silently switch billing.
@@ -240,6 +266,12 @@ async function initEngine(dbFile: string): Promise<void> {
     workRoot: join(userData(), 'work'),
     maxAgents: () => planAgents,
     beforeLaunch: (task) => context.prepareTask(task),
+    runChecks: (task) => {
+      const ix = context.load(task.projectId)
+      return runChecks(task, ix?.profile.commands ?? {}, shellPath)
+    },
+    reviewPrompt: (task) => reviewPrompt(task, store.getProject(task.projectId) ?? null),
+    changedLines: (task) => changedLines(task),
     onActivityChange: (running) => {
       setKeepAwake(running)
       onStoreChange()
@@ -345,6 +377,10 @@ function registerIpc(dbFile: string): void {
     context.ensure(project).catch(() => {}) // start reading the repo right away
     return project
   })
+  ipcMain.handle('task:diff', (_e, taskId: string) => {
+    const t = store.getTask(taskId)
+    return t ? readDiff(t) : null
+  })
   ipcMain.handle('project:context', (_e, projectId: string) => context.summary(projectId))
   ipcMain.handle('project:refreshContext', async (_e, projectId: string) => {
     const project = store.getProject(projectId)
@@ -373,8 +409,8 @@ function registerIpc(dbFile: string): void {
     if (t?.worktree && existsSync(t.worktree)) shell.openPath(t.worktree)
   })
 
-  ipcMain.handle('decision:decide', (_e, id: string, choice: number) => {
-    const d = store.decide(id, choice)
+  ipcMain.handle('decision:decide', (_e, id: string, choice: number, note?: string) => {
+    const d = store.decide(id, choice, note)
     if (d.id.startsWith('sample-')) {
       if (!store.openDecisionsFor(d.taskId).length) {
         store.markDelivered([d.id])
@@ -389,9 +425,15 @@ function registerIpc(dbFile: string): void {
 
 // ---- headless end-to-end test ----
 let autotestTaskId: string | null = null
+const autotestAnswered = new Set<string>()
 function autotestTick(state: AppState): void {
   if (!autotestTaskId) return
-  for (const d of state.decisions.filter((x) => x.taskId === autotestTaskId && x.status === 'open')) {
+  for (const d of state.decisions.filter((x) => x.taskId === autotestTaskId && x.status === 'open' && !autotestAnswered.has(x.id))) {
+    autotestAnswered.add(d.id)
+    if (d.kind === 'plan') {
+      const t = store.getTask(d.taskId)
+      console.log(`[autotest] plan (${t?.plan?.size}, ${t?.plan?.risk} risk, areas: ${t?.plan?.areas.join(',')}): ${t?.plan?.summary}`)
+    }
     console.log(`[autotest] decision: ${d.question} -> ${d.options[d.recommended ?? 0].label}`)
     setTimeout(() => {
       store.decide(d.id, d.recommended ?? 0)
@@ -402,6 +444,7 @@ function autotestTick(state: AppState): void {
   if (t && (t.status === 'done' || t.status === 'failed' || t.status === 'stopped')) {
     const activity = toActivity(store.recentEvents(t.id, 400))
     console.log('[autotest] activity:\n' + activity.map((a) => `  ${a.kind.padEnd(8)} ${a.text}`).join('\n'))
+    console.log('[autotest] ROUTINE ' + JSON.stringify({ risk: t.risk, plan: t.plan && { size: t.plan.size, risk: t.plan.risk, auto: t.plan.autoApproved }, checks: t.checks?.map((c) => `${c.name}:${c.ok ? 'ok' : 'FAIL'}`), review: t.review && { verdict: t.review.verdict, findings: t.review.findings.map((f) => `${f.severity}: ${f.issue.slice(0, 120)}`) }, fixRounds: t.fixRounds, handover: t.handover && { summary: t.handover.summary.slice(0, 200), prTitle: t.handover.prTitle, howToTest: t.handover.howToTest.slice(0, 160) } }, null, 1))
     console.log('[autotest] RESULT ' + JSON.stringify({ status: t.status, note: t.note, percent: t.percent, branch: t.branch, worktree: t.worktree, decisions: state.decisions.filter((x) => x.taskId === t.id).map((x) => ({ q: x.question, choice: x.choice, delivered: x.delivered })) }))
     autotestTaskId = null
     setTimeout(() => app.quit(), 300)
@@ -427,6 +470,7 @@ function startAutotest(): void {
 }
 
 async function takeSnapshots(): Promise<void> {
+  if (process.env.CC_SNAPSHOT_REAL) return takeRealSnapshots()
   store.loadSample()
   createWindow()
   const w = win!
@@ -466,6 +510,39 @@ async function takeSnapshots(): Promise<void> {
   w.setSize(560, 900)
   await w.webContents.executeJavaScript("document.querySelectorAll('.seg button')[0].click()")
   await shot('5-narrow')
+  app.quit()
+}
+
+// Screenshots of real task data (an autotest's data folder copied into CC_SNAPSHOT/data).
+async function takeRealSnapshots(): Promise<void> {
+  const dir = process.env.CC_SNAPSHOT!
+  createWindow()
+  const w = win!
+  await new Promise<void>((r) => w.webContents.once('did-finish-load', () => r()))
+  w.setSize(1280, 1000)
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+  const js = (code: string) => w.webContents.executeJavaScript(code)
+  const shot = async (name: string) => {
+    await wait(700)
+    const img = await w.webContents.capturePage()
+    writeFileSync(join(dir, `${name}.png`), img.toPNG())
+  }
+  await wait(1500)
+  await shot('r1-plan-card')
+  await js("document.querySelectorAll('.seg button')[1].click()")
+  await wait(500)
+  await js("document.querySelector('.proj-head')?.click()")
+  await wait(500)
+  await js("[...document.querySelectorAll('.task .actions button')].find(b => /Handover|Details/.test(b.textContent))?.click()")
+  await wait(1200)
+  await js("document.querySelector('.details')?.scrollIntoView()")
+  await shot('r2-handover')
+  await js("window.scrollBy(0, 700)")
+  await shot('r3-handover-more')
+  await js("[...document.querySelectorAll('.details .seg button')].find(b => b.textContent === 'Changes')?.click()")
+  await wait(1200)
+  await js("document.querySelector('.details')?.scrollIntoView()")
+  await shot('r4-changes')
   app.quit()
 }
 

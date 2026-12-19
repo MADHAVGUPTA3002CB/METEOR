@@ -16,6 +16,10 @@ function describeTool(name: string, input: Record<string, unknown>): ActivityIte
   if (name === 'mcp__cc__related_files') return { kind: 'tool', text: `Checked what's connected to ${short(input.path)}` }
   if (name === 'mcp__cc__recent_changes') return { kind: 'tool', text: input.path ? `Read history of ${short(input.path)}` : 'Read recent history' }
   if (name === 'mcp__cc__delegate_to_model') return { kind: 'tool', text: `Asked ${input.model}: ${short(input.job)}` }
+  if (name === 'mcp__cc__submit_plan') return { kind: 'decision', text: `Planned (${input.size}, ${input.risk} risk): ${short(input.summary)}` }
+  if (name === 'mcp__cc__finish_task') return { kind: 'progress', text: `Handed over: ${short(input.summary)}` }
+  if (name === 'mcp__cc__report_review')
+    return { kind: 'decision', text: `Review: ${input.verdict === 'approve' ? 'approved' : 'changes needed'}. ${short(input.summary)}` }
   if (name === 'mcp__cc__report_progress') return { kind: 'progress', text: `${input.percent}% · ${short(input.note)}` }
   switch (name) {
     case 'Bash':
@@ -65,6 +69,12 @@ export function toActivity(lines: string[], limit = 80): ActivityItem[] {
         const cmd = d.tool_input?.command ? `: ${short(d.tool_input.command, 80)}` : ''
         out.push({ kind: 'error', text: `Blocked ${d.tool_name}${cmd}` })
       }
+    } else if (e.type === 'cc_marker') {
+      out.push({ kind: 'info', text: String(e.text) })
+    } else if (e.type === 'cc_check') {
+      out.push({ kind: e.ok ? 'progress' : 'error', text: `${e.ok ? 'Passed' : 'Failed'}: ${e.name} (${short(e.command, 80)}, ${Math.round((e.ms ?? 0) / 1000)}s)` })
+    } else if (e.type === 'cc_helper') {
+      out.push({ kind: 'info', text: `${e.model} answered in ${Math.round((e.ms ?? 0) / 1000)}s` })
     } else if (e.type === 'cc_stderr' || e.type === 'cc_error') {
       out.push({ kind: 'error', text: short(e.text ?? e.message, 300) })
     }

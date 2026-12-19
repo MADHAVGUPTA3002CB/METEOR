@@ -70,6 +70,22 @@ export function openDatabase(file: string): DB {
     `)
     db.pragma('user_version = 2')
   }
+  if (current < 3) {
+    // Phase 6: the senior-engineer routine (plan, checks, review, handover).
+    db.exec(`
+      ALTER TABLE tasks ADD COLUMN stage TEXT;                                    -- work | checking | reviewing | fixing
+      ALTER TABLE tasks ADD COLUMN risk TEXT;                                     -- low | medium | high
+      ALTER TABLE tasks ADD COLUMN plan TEXT;                                     -- JSON from submit_plan
+      ALTER TABLE tasks ADD COLUMN checks TEXT;                                   -- JSON: commands the app ran
+      ALTER TABLE tasks ADD COLUMN review TEXT;                                   -- JSON from the reviewer
+      ALTER TABLE tasks ADD COLUMN handover TEXT;                                 -- JSON from finish_task
+      ALTER TABLE tasks ADD COLUMN fix_rounds INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE tasks ADD COLUMN base_commit TEXT;                              -- where the task branch started
+      ALTER TABLE decisions ADD COLUMN kind TEXT NOT NULL DEFAULT 'question';     -- question | plan
+      ALTER TABLE decisions ADD COLUMN note TEXT;                                 -- the person's own words
+    `)
+    db.pragma('user_version = 3')
+  }
   db.pragma('busy_timeout = 5000')
   return db
 }

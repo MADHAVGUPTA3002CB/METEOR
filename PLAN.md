@@ -184,6 +184,14 @@ rebuilt when HEAD moves. Projects screen shows what agents know, with "Read agai
 - Explainer: what changed, why, risks, how to test; ready-to-use PR description.
 - Risk level per task so you know how closely to look. Diff view inside the app.
 
+Status 2026-12-19: Phase 6 built and tested end to end with a real agent on a money change:
+plan card (approved) → build → handover → Command Center ran npm test itself → second review in a
+fresh, read-only session (approved, 1 should-fix, 2 nits) → done. Rules: small + low-risk plans
+without sensitive areas go ahead on their own; the higher of plan and handover risk counts, and
+payments/database/security changes are always reviewed; one automatic fix round for failing
+checks, two in total; check installs never write lockfiles. Not yet exercised for real: the
+fix-after-failed-checks and fix-after-must-fix paths.
+
 ## Phase 7: Claude as brain, self-hosted models as workers
 - Model registry in Settings: name, endpoint (OpenAI-compatible), key, context size, strengths.
 - Small jobs: MCP tool `delegate(model, job, files)`: Claude hands a bounded job (write tests for
