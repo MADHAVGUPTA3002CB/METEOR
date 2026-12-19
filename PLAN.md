@@ -139,3 +139,51 @@ Plan: a "shared" build flag that hides the claude.ai option, plus signing and no
 ## To verify later
 
 - Phase 3: exact `--mcp-config` format and how long-running MCP calls behave.
+
+---
+
+# Next plan (2026-12-19): from task runner to "senior engineer in a box"
+
+Aim: a beginner engineer gets senior-quality results, Claude is the central brain, and the
+self-hosted models do the volume work at full potential.
+
+## Ground rules
+- Claude runs only through the official Claude Code CLI on the person's own sign-in. Never through
+  OpenCode or any other tool using a claude.ai login: OpenCode removed that in v1.3.0 (March 2026)
+  and Anthropic does not support it.
+- OpenCode is used only to drive the self-hosted models (OpenAI-compatible endpoints).
+- Office code never leaves the laptop except to Claude (if policy allows) and the company's own
+  self-hosted models. Nothing is pushed without approval.
+
+## Phase 5: Repo context (Claude understands the repo before touching it)
+- Repo profile per project: languages, frameworks, build/test/lint/run commands, folder map,
+  entry points, conventions. Built on add, refreshed on new commits. Stored in Command Center's data
+  (not written into office repos), given to every agent.
+- Repo map: file tree + symbol outline (functions, classes, exports) ranked by importance.
+- MCP tools for agents: repo_map, find_symbol, related_files, recent_changes (git log/blame),
+  run_checks (detected build/test/lint), project_notes.
+- Decision memory: past decisions for the project ("we use Postgres") fed to new tasks.
+
+## Phase 6: Senior-engineer guardrails
+- Plan first: each task opens with a plan card (approach, files, risks, test plan) to approve.
+  Small tasks can skip it.
+- Checklists by change type: API change (backward compatibility), DB (migration + rollback),
+  payments (idempotency, retries, no secrets/PII in logs), security, performance.
+- Verification gate: build, tests, lint must pass before "done", with the evidence shown.
+- Independent review of the final diff by a fresh reviewer, with findings and severity.
+- Explainer: what changed, why, risks, how to test; ready-to-use PR description.
+- Risk level per task so you know how closely to look. Diff view inside the app.
+
+## Phase 7: Claude as brain, self-hosted models as workers
+- Model registry in Settings: name, endpoint (OpenAI-compatible), key, context size, strengths.
+- Small jobs: MCP tool `delegate(model, job, files)`: Claude hands a bounded job (write tests for
+  X, summarise module Y, draft docs, mechanical refactor) to a self-hosted model and reviews the
+  result before using it.
+- Big jobs: OpenCode worker engine: Claude writes a spec, Command Center runs OpenCode with a
+  self-hosted model in its own worktree, then Claude reviews the diff and checks before merging
+  it into the task branch.
+- Cheap indexing: self-hosted models write module notes for the repo context (Phase 5).
+- Routing: Claude decides; the app shows which model did what.
+
+## Phase 8: Shipping
+- Push on approval and open a Bitbucket PR with the generated description.
