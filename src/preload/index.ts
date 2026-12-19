@@ -48,6 +48,17 @@ export interface ModelServer {
   checkedAt?: number
 }
 
+export interface ContextSummary {
+  status: 'none' | 'building' | 'ready' | 'failed'
+  builtAt?: number
+  files?: number
+  languages?: string[]
+  frameworks?: string[]
+  commands?: Record<string, string>
+  agentDocs?: string[]
+  error?: string
+}
+
 const api = {
   status: (): Promise<SystemStatus> => ipcRenderer.invoke('system:status'),
   getState: (): Promise<AppState> => ipcRenderer.invoke('state:get'),
@@ -80,6 +91,13 @@ const api = {
   removeModelServer: (id: string): Promise<void> => ipcRenderer.invoke('models:remove', id),
   checkModels: (): Promise<ModelServer[]> => ipcRenderer.invoke('models:check'),
   setModelHidden: (id: string, model: string, hidden: boolean): Promise<void> => ipcRenderer.invoke('models:setHidden', id, model, hidden),
+  projectContext: (projectId: string): Promise<ContextSummary> => ipcRenderer.invoke('project:context', projectId),
+  refreshContext: (projectId: string): Promise<ContextSummary> => ipcRenderer.invoke('project:refreshContext', projectId),
+  onContextChanged: (cb: () => void): (() => void) => {
+    const fn = () => cb()
+    ipcRenderer.on('context:changed', fn)
+    return () => ipcRenderer.removeListener('context:changed', fn)
+  },
   onModelsChanged: (cb: () => void): (() => void) => {
     const fn = () => cb()
     ipcRenderer.on('models:changed', fn)

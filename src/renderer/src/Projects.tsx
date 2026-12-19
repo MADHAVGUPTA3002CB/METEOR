@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import type { ActivityItem, AppState, Task } from '../../preload'
 import { ago, STATUS } from './lib'
 import PickUp from './PickUp'
+import RepoContext from './RepoContext'
 
 interface Props {
   state: AppState
@@ -75,6 +76,7 @@ export default function Projects(props: Props) {
               {expanded && (
                 <div className="tasks">
                   {p.goal && <p className="small muted" style={{ margin: '0 0 8px' }}>Goal: {p.goal}</p>}
+                  {p.repoPath && !p.isSample && <RepoContext projectId={p.id} />}
                   {tasks.length === 0 && <p className="small muted">Use the bar on Today to start this project's first task.</p>}
                   {tasks.map((t) => (
                     <TaskRow key={t.id} task={t} open={openTaskId === t.id} onToggle={() => setOpenTaskId(openTaskId === t.id ? null : t.id)} />

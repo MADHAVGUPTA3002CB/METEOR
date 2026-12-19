@@ -8,6 +8,7 @@ export default defineConfig({
       rollupOptions: {
         input: {
           index: resolve(__dirname, 'src/main/index.ts'),
+          'cc-index': resolve(__dirname, 'src/main/context/indexer.ts'),
           'cc-mcp': resolve(__dirname, 'src/main/mcp/server.ts')
         }
       }

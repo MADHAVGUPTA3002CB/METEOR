@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { accountStatus, ApiKeyStore, openSignIn } from './account'
 import { bridgeSocketPath, startBridge, type Bridge } from './bridge'
+import { ContextManager } from './context/manager'
 import { Models } from './models'
 import { toActivity } from './activity'
 import { openDatabase, tableCounts, type DB } from './db'
@@ -59,6 +60,7 @@ let claudeBinary: string | undefined
 let apiKeys: ApiKeyStore
 let models: Models
 let bridge: Bridge | null = null
+let context: ContextManager
 const notified = new Set<string>()
 
 const userData = () => app.getPath('userData')
@@ -169,13 +171,35 @@ async function initEngine(dbFile: string): Promise<void> {
     engineError = 'Claude Code was not found on this Mac.'
     return
   }
-  const rulesFile = join(userData(), 'agent-rules.md')
-  writeFileSync(rulesFile, AGENT_RULES)
   const mcpScript = join(__dirname, 'cc-mcp.js')
+  const baseAllowed = [
+    'mcp__cc__request_decision',
+    'mcp__cc__report_progress',
+    'mcp__cc__delegate_to_model',
+    'mcp__cc__repo_map',
+    'mcp__cc__find_symbol',
+    'mcp__cc__related_files',
+    'mcp__cc__recent_changes',
+    'WebSearch',
+    'WebFetch',
+    'Bash(npm *)', 'Bash(npx *)', 'Bash(pnpm *)', 'Bash(yarn *)', 'Bash(node *)',
+    'Bash(python3 *)', 'Bash(pip *)', 'Bash(make *)',
+    'Bash(git add *)', 'Bash(git commit *)', 'Bash(git status *)', 'Bash(git diff *)', 'Bash(git log *)',
+    'Bash(git branch *)', 'Bash(git show *)', 'Bash(git blame *)',
+    'Bash(ls *)', 'Bash(mkdir *)', 'Bash(cat *)', 'Bash(grep *)', 'Bash(rg *)', 'Bash(find *)'
+  ]
   const engine = new ClaudeCliEngine({
     binary,
     path: await loginShellPath(),
-    rulesFile,
+    promptFileFor: (taskId) => {
+      const f = context.promptFileFor(taskId)
+      if (!existsSync(f)) writeFileSync(f, AGENT_RULES) // e.g. a task resumed before it was ever prepared
+      return f
+    },
+    allowedToolsFor: (taskId) => {
+      const task = store.getTask(taskId)
+      return [...new Set([...baseAllowed, ...(task ? context.allowedToolsFor(task) : [])])]
+    },
     mcpConfigFor: (taskId) =>
       JSON.stringify({
         mcpServers: {
@@ -187,23 +211,16 @@ async function initEngine(dbFile: string): Promise<void> {
               ELECTRON_RUN_AS_NODE: '1',
               CC_DB: dbFile,
               CC_TASK_ID: taskId,
+              CC_TASK_CWD: store.getTask(taskId)?.worktree ?? '',
+              CC_CONTEXT: (() => {
+                const t = store.getTask(taskId)
+                return t ? context.fileFor(t.projectId) : ''
+              })(),
               ...(bridge ? { CC_BRIDGE: bridge.socket, CC_BRIDGE_TOKEN: bridge.token } : {})
             }
           }
         }
       }),
-    allowedTools: [
-      'mcp__cc__request_decision',
-      'mcp__cc__report_progress',
-      'mcp__cc__delegate_to_model',
-      'WebSearch',
-      'WebFetch',
-      'Bash(npm *)', 'Bash(npx *)', 'Bash(pnpm *)', 'Bash(yarn *)', 'Bash(node *)',
-      'Bash(python3 *)', 'Bash(pip *)', 'Bash(make *)',
-      'Bash(git add *)', 'Bash(git commit *)', 'Bash(git status *)', 'Bash(git diff *)', 'Bash(git log *)',
-      'Bash(git branch *)', 'Bash(git show *)',
-      'Bash(ls *)', 'Bash(mkdir *)', 'Bash(cat *)', 'Bash(grep *)', 'Bash(find *)'
-    ],
     disallowedTools: [
       'Bash(git push *)', 'Bash(git push)', 'Bash(git checkout main*)', 'Bash(git switch main*)',
       'Bash(git reset --hard *)', 'Bash(rm -rf *)', 'Bash(sudo *)'
@@ -222,6 +239,7 @@ async function initEngine(dbFile: string): Promise<void> {
   orchestrator = new Orchestrator(store, engine, {
     workRoot: join(userData(), 'work'),
     maxAgents: () => planAgents,
+    beforeLaunch: (task) => context.prepareTask(task),
     onActivityChange: (running) => {
       setKeepAwake(running)
       onStoreChange()
@@ -323,7 +341,15 @@ function registerIpc(dbFile: string): void {
   })
   ipcMain.handle('project:create', (_e, input: { name?: string; repoPath: string | null; goal?: string }) => {
     const name = input.name?.trim() || (input.repoPath ? basename(input.repoPath) : 'New project')
-    return store.createProject({ name, repoPath: input.repoPath, goal: input.goal?.trim() || null })
+    const project = store.createProject({ name, repoPath: input.repoPath, goal: input.goal?.trim() || null })
+    context.ensure(project).catch(() => {}) // start reading the repo right away
+    return project
+  })
+  ipcMain.handle('project:context', (_e, projectId: string) => context.summary(projectId))
+  ipcMain.handle('project:refreshContext', async (_e, projectId: string) => {
+    const project = store.getProject(projectId)
+    if (project) await context.ensure(project, true)
+    return context.summary(projectId)
   })
 
   ipcMain.handle('task:create', async (_e, input: { projectId: string; text: string }) => {
@@ -418,6 +444,16 @@ async function takeSnapshots(): Promise<void> {
   await shot('3-projects')
   await w.webContents.executeJavaScript("document.querySelector('.proj-head')?.click()")
   await shot('4-projects-open')
+  if (process.env.CC_SNAPSHOT_REPO) {
+    const p = store.createProject({ name: 'shop', repoPath: process.env.CC_SNAPSHOT_REPO, goal: null })
+    await context.ensure(p)
+    await w.webContents.executeJavaScript("document.querySelectorAll('.seg button')[1].click()")
+    await wait(600)
+    await w.webContents.executeJavaScript("[...document.querySelectorAll('.proj-head')].find(b => b.textContent.includes('shop'))?.click()")
+    await wait(1200)
+    await w.webContents.executeJavaScript("[...document.querySelectorAll('.proj-head')].find(b => b.textContent.includes('shop'))?.scrollIntoView()")
+    await shot('9-project-context')
+  }
   await w.webContents.executeJavaScript("[...document.querySelectorAll('button')].find(b => b.textContent.includes('Pick up existing work'))?.click()")
   await wait(2500)
   await shot('6-pickup')
@@ -442,6 +478,14 @@ app.whenReady().then(async () => {
   store = new Store(db)
   store.recoverInterrupted()
   store.onChange(onStoreChange)
+  context = new ContextManager({
+    dir: join(userData(), 'context'),
+    promptsDir: join(userData(), 'prompts'),
+    indexerScript: join(__dirname, 'cc-index.js'),
+    rules: () => AGENT_RULES,
+    store,
+    onChange: () => win?.webContents.send('context:changed')
+  })
   models = new Models(join(userData(), 'models.json'))
   models.onChange(() => win?.webContents.send('models:changed'))
   try {

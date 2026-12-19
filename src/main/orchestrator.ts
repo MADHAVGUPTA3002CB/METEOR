@@ -13,6 +13,8 @@ export interface OrchestratorOptions {
   workRoot: string // where worktrees and scratch workspaces live
   maxAgents: () => number
   onActivityChange: (running: number) => void
+  // Runs after the workspace is ready and before the agent starts (repo index, briefing).
+  beforeLaunch?: (task: Task) => Promise<void>
 }
 
 const slug = (s: string) =>
@@ -111,6 +113,10 @@ export class Orchestrator {
     this.running.add(task.id)
     this.opts.onActivityChange(this.running.size)
     const cwd = await this.prepareWorkspace(task)
+    if (this.opts.beforeLaunch) {
+      this.store.updateTask(task.id, { status: 'running', note: 'Reading the repo…' })
+      await this.opts.beforeLaunch(this.store.getTask(task.id) ?? task).catch((err) => console.error('beforeLaunch failed:', err))
+    }
     this.store.updateTask(task.id, { status: 'running', note: item.kind === 'resume' ? 'Resuming…' : 'Starting…' })
     if (item.kind === 'start') {
       const project = this.store.getProject(task.projectId)

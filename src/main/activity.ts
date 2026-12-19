@@ -11,6 +11,10 @@ const short = (s: unknown, n = 140) => {
 
 function describeTool(name: string, input: Record<string, unknown>): ActivityItem {
   if (name === 'mcp__cc__request_decision') return { kind: 'decision', text: `Asked you: ${short(input.question)}` }
+  if (name === 'mcp__cc__repo_map') return { kind: 'tool', text: input.folder ? `Mapped ${short(input.folder)}` : 'Looked at the repo map' }
+  if (name === 'mcp__cc__find_symbol') return { kind: 'tool', text: `Looked up ${short(input.name)}` }
+  if (name === 'mcp__cc__related_files') return { kind: 'tool', text: `Checked what's connected to ${short(input.path)}` }
+  if (name === 'mcp__cc__recent_changes') return { kind: 'tool', text: input.path ? `Read history of ${short(input.path)}` : 'Read recent history' }
   if (name === 'mcp__cc__delegate_to_model') return { kind: 'tool', text: `Asked ${input.model}: ${short(input.job)}` }
   if (name === 'mcp__cc__report_progress') return { kind: 'progress', text: `${input.percent}% · ${short(input.note)}` }
   switch (name) {

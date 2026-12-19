@@ -164,6 +164,16 @@ self-hosted models do the volume work at full potential.
   run_checks (detected build/test/lint), project_notes.
 - Decision memory: past decisions for the project ("we use Postgres") fed to new tasks.
 
+Status 2026-12-19: Phase 5 built. Background indexer (own process; Hyperswitch, 5,045 files, in
+under a second): profile (languages, frameworks, build/test/lint commands, guides like CLAUDE.md /
+AGENTS.md / ARCHITECTURE.md, README), folder sizes, symbols per file (TS/JS, Python, Go, Rust,
+Haskell, PureScript, Java, Kotlin, Scala, Ruby, PHP, C#, Swift, Elixir, Dart), import graph,
+ranking (imported-by + change frequency; tests ranked down). Each task gets a briefing (rules +
+project + repo overview + earlier decisions) and repo tools: repo_map, find_symbol, related_files
+(imports, imported by, co-changed files), recent_changes. Agents may run the project's own build
+tools (cargo, cabal, stack, spago, go, gradle, mvn, pytest, uv, poetry, bundle, mix…). Index is
+rebuilt when HEAD moves. Projects screen shows what agents know, with "Read again".
+
 ## Phase 6: Senior-engineer guardrails
 - Plan first: each task opens with a plan card (approach, files, risks, test plan) to approve.
   Small tasks can skip it.
@@ -191,6 +201,33 @@ every 5 minutes; agents get a delegate_to_model tool only while at least one mod
 stay in the app; the per-task tool server reaches the app over a private local socket. Tested end to
 end with a stand-in server: Claude delegated, reviewed, committed. Not yet: OpenCode worker engine for
 big jobs; testing against the real office server (needs the office network).
+
+## Phase 9: Extensions (optional add-ons a user can switch on)
+
+Command Center runs the real Claude Code, so it can offer plugins from Anthropic's official catalog
+(claude-plugins-official, 316 plugins as of 2026-12-19) instead of rebuilding them. Plan: an
+Extensions screen with a short curated list, off by default, switched on per project. Mechanism to
+verify: install with `claude plugin install <name>@claude-plugins-official`, keep it off in the
+person's own Claude Code, and enable it only for Command Center tasks through `--settings`
+(enabledPlugins). Mark every extension that sends data to an outside service; for office repos
+those stay off unless allowed.
+
+Curated first list (names checked in the catalog):
+- Code intelligence (local, exact definitions/usages/type errors): typescript-lsp, pyright-lsp,
+  gopls-lsp, rust-analyzer-lsp, jdtls-lsp, kotlin-lsp, clangd-lsp, csharp-lsp, php-lsp, ruby-lsp,
+  swift-lsp; serena (semantic code tools over language servers).
+- Senior-engineer workflow: feature-dev (explore, design, build, review), code-review,
+  pr-review-toolkit, code-simplifier, superpowers, mattpocock-skills (TDD, specs, review),
+  claude-md-management.
+- For beginners: explanatory-output-style (explains choices), learning-output-style.
+- Security: security-guidance, claude-security, semgrep, sonarqube, sonatype-guide (dependencies),
+  42crunch-api-security-testing (OpenAPI audits).
+- Testing: playwright, chrome-devtools-mcp.
+- Work tools (outside services): atlassian (Jira, Confluence; Atlassian's Rovo MCP also covers
+  Bitbucket Cloud), github, gitlab, linear, sentry, datadog, grafana-mcp, pagerduty, context7
+  (current library docs).
+- Not in the catalog: a Haskell/PureScript language server; Command Center's own repo tools cover
+  those languages for now.
 
 ## Phase 8: Shipping
 - Push on approval and open a Bitbucket PR with the generated description.

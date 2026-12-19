@@ -4,7 +4,10 @@
 // notices through the agent's stream and refreshes.
 import Database from 'better-sqlite3'
 import { randomUUID } from 'node:crypto'
+import { execFile } from 'node:child_process'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { request } from 'node:http'
+import { findSymbols, renderMap, type RepoIndex } from '../context/shared'
 import { createInterface } from 'node:readline'
 
 const DB_FILE = process.env.CC_DB
@@ -104,6 +107,131 @@ function bridge(method: 'GET' | 'POST', path: string, body?: Json, timeoutMs = 1
   })
 }
 
+// ---- Repo tools (index built by Command Center; git runs in the task's folder) ----
+const CONTEXT_FILE = process.env.CC_CONTEXT ?? ''
+const TASK_CWD = process.env.CC_TASK_CWD || process.cwd()
+let cachedIndex: { mtime: number; ix: RepoIndex } | null = null
+
+function loadIndex(): RepoIndex | null {
+  if (!CONTEXT_FILE || !existsSync(CONTEXT_FILE)) return null
+  const mtime = statSync(CONTEXT_FILE).mtimeMs
+  if (cachedIndex?.mtime !== mtime) cachedIndex = { mtime, ix: JSON.parse(readFileSync(CONTEXT_FILE, 'utf8')) }
+  return cachedIndex.ix
+}
+
+function git(args: string[]): Promise<string> {
+  return new Promise((ok) =>
+    execFile('git', ['-C', TASK_CWD, ...args], { maxBuffer: 16 * 1024 * 1024, timeout: 20000 }, (err, out) => ok(err ? '' : out))
+  )
+}
+
+const cleanPath = (p: unknown) => String(p ?? '').replace(/^\.\//, '').replace(/^\/+/, '')
+
+async function relatedFiles(path: string): Promise<string> {
+  const out: string[] = []
+  const ix = loadIndex()
+  if (ix) {
+    const i = ix.files.findIndex((f) => f.path === path)
+    if (i >= 0) {
+      const uses = ix.files.filter((f) => f.importedBy.includes(i)).map((f) => f.path)
+      const usedBy = ix.files[i].importedBy.map((j) => ix.files[j].path)
+      out.push(uses.length ? `It imports:\n${uses.slice(0, 25).map((p) => `- ${p}`).join('\n')}` : 'It imports no other indexed files.')
+      out.push(usedBy.length ? `Imported by (${usedBy.length}):\n${usedBy.slice(0, 40).map((p) => `- ${p}`).join('\n')}` : 'No indexed file imports it.')
+    } else out.push('(Not in the index: new file, or not a source file.)')
+  }
+  // Files that changed in the same commits: the hidden coupling a senior engineer checks.
+  const hashes = (await git(['log', '-n', '150', '--format=%H', '--', path])).split('\n').filter(Boolean)
+  if (hashes.length) {
+    const shown = await git(['show', '--name-only', '--format=@@', ...hashes.slice(0, 150)])
+    const counts = new Map<string, number>()
+    for (const block of shown.split('@@')) {
+      const files = block.split('\n').map((l) => l.trim()).filter(Boolean)
+      if (files.length > 40) continue // ignore huge sweeping commits
+      for (const f of files) if (f !== path) counts.set(f, (counts.get(f) ?? 0) + 1)
+    }
+    const top = [...counts.entries()].filter(([, n]) => n >= 2).sort((a, b) => b[1] - a[1]).slice(0, 15)
+    out.push(
+      top.length
+        ? `Usually changed together with it (out of its last ${hashes.length} commits):\n${top.map(([f, n]) => `- ${f} (${n}×)`).join('\n')}`
+        : `No files regularly change together with it (last ${hashes.length} commits).`
+    )
+  } else out.push('No git history for this file.')
+  return out.join('\n\n')
+}
+
+const REPO_TOOLS = [
+  {
+    name: 'repo_map',
+    description:
+      'The most central source files of the repository (most imported and most changed) with their key symbols. ' +
+      'Optionally only under one folder. Use it to orient yourself before reading or changing unfamiliar code.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        folder: { type: 'string', description: 'Only files under this folder, relative to the project root.' },
+        limit: { type: 'integer', minimum: 5, maximum: 200, description: 'How many files (default 60).' }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'find_symbol',
+    description: 'Where a function, type, class or module is defined (file and line), from the repo index. Faster than searching by hand.',
+    inputSchema: {
+      type: 'object',
+      properties: { name: { type: 'string', description: 'The name, or part of it.' } },
+      required: ['name'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'related_files',
+    description:
+      'For one file: what it imports, which files import it, and which files usually change in the same commits. ' +
+      'Check this before finishing a change, so you update everything that should change with it.',
+    inputSchema: {
+      type: 'object',
+      properties: { path: { type: 'string', description: 'File path relative to the project root.' } },
+      required: ['path'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'recent_changes',
+    description: 'Recent commits (optionally for one file or folder) with the files they touched, to learn how the team works on this code.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Optional file or folder.' },
+        limit: { type: 'integer', minimum: 1, maximum: 50, description: 'How many commits (default 15).' }
+      },
+      additionalProperties: false
+    }
+  }
+]
+
+async function callRepoTool(name: string, args: Json): Promise<Json | null> {
+  if (name === 'repo_map') {
+    const ix = loadIndex()
+    if (!ix) return text('The repo index is not available. Explore with ls and grep instead.', true)
+    const limit = Math.min(200, Math.max(5, Number(args.limit) || 60))
+    return text(renderMap(ix, { prefix: args.folder ? cleanPath(args.folder) : undefined, limit, maxChars: 20000 }))
+  }
+  if (name === 'find_symbol') {
+    const ix = loadIndex()
+    if (!ix) return text('The repo index is not available. Use grep instead.', true)
+    return text(findSymbols(ix, String(args.name ?? '')))
+  }
+  if (name === 'related_files') return text(await relatedFiles(cleanPath(args.path)))
+  if (name === 'recent_changes') {
+    const limit = Math.min(50, Math.max(1, Number(args.limit) || 15))
+    const pathArgs = args.path ? ['--', cleanPath(args.path)] : []
+    const log = await git(['log', '-n', String(limit), '--date=short', '--format=%n%h %ad %an: %s', '--name-status', ...pathArgs])
+    return text(log.trim() ? log.trim().slice(0, 12000) : 'No commits found.')
+  }
+  return null
+}
+
 async function availableModels(): Promise<{ model: string; server: string }[]> {
   try {
     const r = await bridge('GET', '/models')
@@ -144,6 +272,8 @@ function text(t: string, isError = false): Json {
 }
 
 async function callTool(name: string, args: Json): Promise<Json> {
+  const repo = await callRepoTool(name, args)
+  if (repo) return repo
   if (name === 'delegate_to_model') {
     try {
       const r = await bridge('POST', '/delegate', { taskId: TASK_ID, model: args.model, job: args.job, files: args.files, context: args.context }, 300000)
@@ -203,7 +333,8 @@ async function handle(msg: Json): Promise<Json | undefined> {
       case 'tools/list':
         {
           const models = await availableModels()
-          result = { tools: models.length ? [...TOOLS, delegateTool(models)] : TOOLS }
+          const repoTools = CONTEXT_FILE && existsSync(CONTEXT_FILE) ? REPO_TOOLS : REPO_TOOLS.filter((t) => t.name === 'related_files' || t.name === 'recent_changes')
+          result = { tools: [...TOOLS, ...repoTools, ...(models.length ? [delegateTool(models)] : [])] }
         }
         break
       case 'tools/call':

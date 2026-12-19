@@ -51,10 +51,10 @@ export async function loginShellPath(): Promise<string> {
 export interface ClaudeCliOptions {
   binary: string
   path: string
-  rulesFile: string
+  promptFileFor: (taskId: string) => string // rules + project briefing for this task
   // Inline JSON for --mcp-config, built per task so the tools know which task they belong to.
   mcpConfigFor: (taskId: string) => string
-  allowedTools: string[]
+  allowedToolsFor: (taskId: string) => string[]
   disallowedTools: string[]
   // Final say over the child's environment, e.g. adding or removing ANTHROPIC_API_KEY.
   buildEnv: (base: NodeJS.ProcessEnv) => NodeJS.ProcessEnv
@@ -109,9 +109,9 @@ export class ClaudeCliEngine implements Engine {
       '--output-format', 'stream-json',
       '--verbose',
       '--permission-mode', 'acceptEdits',
-      '--append-system-prompt-file', this.opts.rulesFile,
+      '--append-system-prompt-file', this.opts.promptFileFor(taskId),
       '--mcp-config', this.opts.mcpConfigFor(taskId),
-      '--allowedTools', this.opts.allowedTools.join(','),
+      '--allowedTools', this.opts.allowedToolsFor(taskId).join(','),
       '--disallowedTools', this.opts.disallowedTools.join(',')
     ]
     const child = spawn(this.opts.binary, args, {
