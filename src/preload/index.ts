@@ -11,7 +11,6 @@ export interface SystemStatus {
 }
 
 export interface Settings {
-  maxAgents: number
   connection: 'claude-login' | 'api-key'
 }
 
@@ -24,6 +23,7 @@ export interface Account {
   error?: string
   connection: Settings['connection']
   hasApiKey: boolean
+  agentsAtOnce: number
 }
 
 export interface ExistingSession {

@@ -99,6 +99,13 @@ export default function Settings({ state, status }: { state: AppState; status: S
             </button>
           </div>
         )}
+        {account?.loggedIn && (
+          <p className="small muted" style={{ margin: '10px 0 0' }}>
+            {account.agentsAtOnce === 1
+              ? 'Agents work one at a time to stay within your plan. Other tasks wait their turn.'
+              : `Up to ${account.agentsAtOnce} agents work at once on your plan.`}
+          </p>
+        )}
         <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
           <button className="link" onClick={refresh}>Check again</button>
           {account?.loggedIn && <button className="link" onClick={signIn}>Switch account</button>}
@@ -113,7 +120,7 @@ export default function Settings({ state, status }: { state: AppState; status: S
             <input type="radio" name="conn" checked={settings?.connection === 'claude-login'} onChange={() => update({ connection: 'claude-login' })} style={{ marginTop: 4 }} />
             <span>
               <span className="l">Your Claude sign-in</span>
-              <span className="t">Uses your claude.ai plan and its limits. For your own use on your own Mac.</span>
+              <span className="t">Uses your claude.ai plan and its limits. For your own use, on any of your Macs.</span>
             </span>
           </label>
           <label className="option" style={{ cursor: 'pointer' }} aria-pressed={settings?.connection === 'api-key'}>
@@ -148,24 +155,10 @@ export default function Settings({ state, status }: { state: AppState; status: S
       </div>
 
       <div className="card">
-        <h2>Agents</h2>
+        <h2>Sample data</h2>
         <div className="row" style={{ alignItems: 'center' }}>
           <div>
-            <div className="label">Agents working at once</div>
-            <div className="detail">On the Pro plan, 1 is the safe choice. More agents use your limits faster.</div>
-          </div>
-          <select
-            aria-label="Agents working at once"
-            value={settings?.maxAgents ?? 1}
-            onChange={(e) => update({ maxAgents: Number(e.target.value) })}
-            style={{ minHeight: 36, borderRadius: 10, border: '1px solid var(--line)', background: 'var(--surface)', font: 'inherit', padding: '0 8px' }}
-          >
-            {[1, 2, 3, 4].map((n) => <option key={n} value={n}>{n}</option>)}
-          </select>
-        </div>
-        <div className="row" style={{ alignItems: 'center' }}>
-          <div>
-            <div className="label">Sample data</div>
+            <div className="label">Example projects</div>
             <div className="detail">Example projects and decisions, to try the screens. Clearly marked "(sample)".</div>
           </div>
           {hasSample ? (

@@ -24,8 +24,25 @@ if (SNAPSHOT) app.setPath('userData', join(SNAPSHOT, 'data'))
 type Connection = 'claude-login' | 'api-key'
 
 interface Settings {
-  maxAgents: number
   connection: Connection
+}
+
+// How many agents run at once is decided by the plan, not by a setting:
+// Pro limits are small, so one at a time; bigger plans and API keys get more.
+let planAgents = 1
+function agentsFor(a: { loggedIn: boolean; subscriptionType?: string }): number {
+  if (settings.connection === 'api-key') return 3
+  if (!a.loggedIn) return 1
+  const plan = (a.subscriptionType ?? '').toLowerCase()
+  if (plan.includes('max') || plan.includes('ultra')) return 3
+  if (plan.includes('team') || plan.includes('enterprise')) return 2
+  return 1
+}
+async function refreshAccount() {
+  const a = await accountStatus(claudeBinary)
+  planAgents = agentsFor(a)
+  orchestrator?.pump()
+  return a
 }
 
 let db: DB
@@ -35,7 +52,7 @@ let engineError: string | null = null
 let win: BrowserWindow | null = null
 let tray: Tray | null = null
 let keepAwakeId: number | null = null
-let settings: Settings = { maxAgents: 1, connection: 'claude-login' }
+let settings: Settings = { connection: 'claude-login' }
 let claudeBinary: string | undefined
 let apiKeys: ApiKeyStore
 const notified = new Set<string>()
@@ -49,7 +66,6 @@ function loadSettings(): void {
   } catch {
     /* defaults */
   }
-  settings.maxAgents = Math.min(4, Math.max(1, Math.round(settings.maxAgents)))
   if (settings.connection !== 'api-key') settings.connection = 'claude-login'
 }
 
@@ -195,7 +211,7 @@ async function initEngine(dbFile: string): Promise<void> {
   })
   orchestrator = new Orchestrator(store, engine, {
     workRoot: join(userData(), 'work'),
-    maxAgents: () => settings.maxAgents,
+    maxAgents: () => planAgents,
     onActivityChange: (running) => {
       setKeepAwake(running)
       onStoreChange()
@@ -213,7 +229,7 @@ async function ensureConnected(): Promise<void> {
     if (!apiKeys.get()) throw new Error('Add your Anthropic API key in Settings first.')
     return
   }
-  const a = await accountStatus(claudeBinary)
+  const a = await refreshAccount()
   if (!a.loggedIn) throw new Error('Sign in to Claude first (Settings → Sign in).')
 }
 
@@ -226,7 +242,6 @@ function registerIpc(dbFile: string): void {
   ipcMain.handle('state:get', () => store.getState())
   ipcMain.handle('settings:get', () => settings)
   ipcMain.handle('settings:set', (_e, next: Partial<Settings>) => {
-    if (typeof next.maxAgents === 'number') settings.maxAgents = Math.min(4, Math.max(1, Math.round(next.maxAgents)))
     if (next.connection === 'api-key' || next.connection === 'claude-login') settings.connection = next.connection
     saveSettings()
     orchestrator?.pump()
@@ -234,7 +249,8 @@ function registerIpc(dbFile: string): void {
   })
 
   ipcMain.handle('account:status', async () => ({
-    ...(await accountStatus(claudeBinary)),
+    ...(await refreshAccount()),
+    agentsAtOnce: planAgents,
     connection: settings.connection,
     hasApiKey: apiKeys.has()
   }))
@@ -386,7 +402,7 @@ async function takeSnapshots(): Promise<void> {
   await w.webContents.executeJavaScript("[...document.querySelectorAll('button')].find(b => b.textContent.includes('Pick up existing work'))?.click()")
   await wait(2500)
   await shot('6-pickup')
-  await w.webContents.executeJavaScript("document.querySelector('[aria-label=Settings]')?.click()")
+  await w.webContents.executeJavaScript("[...document.querySelectorAll('header button')].find(b => b.textContent.trim().endsWith('Settings'))?.click()")
   await wait(2500)
   await shot('7-settings')
   w.setSize(560, 900)
@@ -405,6 +421,7 @@ app.whenReady().then(async () => {
   store.recoverInterrupted()
   store.onChange(onStoreChange)
   await initEngine(dbFile)
+  refreshAccount().catch(() => {})
   registerIpc(dbFile)
 
   if (AUTOTEST) return startAutotest()

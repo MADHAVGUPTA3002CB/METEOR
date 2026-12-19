@@ -112,8 +112,8 @@ and laptop sleep, and a waiting agent uses none of your plan.
 
 ## How to run
 
-- `npm run dev` — run the app with live reload (data in ~/Library/Application Support/command-center).
-- `npm run package` — build dist/mac-arm64/Command Center.app (data in ~/Library/Application Support/Command Center).
+- `npm run dev` — run the app with live reload.
+- `npm run package` — build dist/mac-arm64/Command Center.app. Both share data in ~/Library/Application Support/command-center.
 - `CC_SNAPSHOT=<folder> npx electron .` — after `npm run build`: screenshots of each screen with sample data.
 - `CC_AUTOTEST_REPO=<repo> CC_AUTOTEST_PROMPT='…' npx electron .` — after `npm run build`: one real
   agent task end to end, answering decisions with the recommended option (uses plan usage).
@@ -124,6 +124,10 @@ and laptop sleep, and a waiting agent uses none of your plan.
 - A Claude-written daily briefing (today's briefing is computed from task states).
 - Developer ID signing and notarization (needed before giving the app to other people).
 - A shared build that offers only the API-key connection (see "Sharing" below).
+
+## Agents at once
+
+Not a setting: it follows the plan (Pro: 1, Team/Enterprise: 2, Max or API key: 3). Extra tasks queue.
 
 ## Sharing with other people
 

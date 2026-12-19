@@ -44,6 +44,9 @@ h1 { margin: 0; font-family: var(--serif); font-weight: 400; font-size: 44px; li
 .seg button { min-height: 34px; padding: 0 16px; border: 0; border-radius: 999px; cursor: pointer; font-weight: 500; display: flex; align-items: center; gap: 8px; background: transparent; color: var(--muted); }
 .seg button[aria-current='page'] { background: var(--surface); color: var(--ink); box-shadow: 0 1px 3px rgba(28,27,25,.12); }
 .badge { min-width: 20px; height: 20px; border-radius: 999px; background: var(--accent); color: #fff; font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; padding: 0 6px; }
+.topbtn { -webkit-app-region: no-drag; display: inline-flex; align-items: center; gap: 8px; min-height: 34px; padding: 0 14px; border: 1px solid var(--line); border-radius: 999px; background: transparent; color: var(--ink); font-weight: 500; cursor: pointer; }
+.topbtn:hover { background: #EFEDE8; }
+.topbtn[aria-current='page'] { background: var(--surface); box-shadow: 0 1px 3px rgba(28,27,25,.12); }
 .agents { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
 .main { max-width: 1180px; margin: 0 auto; padding: 32px 40px 64px; display: flex; flex-direction: column; gap: 26px; }
 .eyebrow { font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin: 0; }
