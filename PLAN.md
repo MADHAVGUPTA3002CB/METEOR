@@ -197,7 +197,7 @@ Inbox, Active work, projects, agent status and account; a page per task with the
 (plan, build, checks, review, ship), Handover / Changes / live Activity; ⌘K Jump to, ⌘N New task;
 Settings in sections (Account, Your AI models, How agents work, Data); first-run setup; dark
 mode follows macOS. New setting: ask for every plan. Finished tasks can be sent back with
-"Ask for changes". The Ship button waits for Phase 8.
+"Ask for changes". Shipping arrived in Phase 8.
 
 ## Phase 7: Claude as brain, self-hosted models as workers
 - Model registry in Settings: name, endpoint (OpenAI-compatible), key, context size, strengths.
@@ -218,6 +218,11 @@ end with a stand-in server: Claude delegated, reviewed, committed. Not yet: Open
 big jobs; testing against the real office server (needs the office network).
 
 ## Phase 9: Extensions (optional add-ons a user can switch on)
+
+**Status: done (0fb65ce).** 12 official plugins in Settings › Extensions (all projects) and on each project page.
+Installed with `claude plugin install`, then switched off in the person's own Claude Code; each agent run gets
+`--settings '{"enabledPlugins":{...}}'`. Verified: the plugin's agent loads with the flag and not without.
+Missing programs and outside services are labelled. Not yet tried: a full task with an extension on.
 
 Command Center runs the real Claude Code, so it can offer plugins from Anthropic's official catalog
 (claude-plugins-official, 316 plugins as of 2026-12-19) instead of rebuilding them. Plan: an
@@ -245,4 +250,9 @@ Curated first list (names checked in the catalog):
   those languages for now.
 
 ## Phase 8: Shipping
+
+**Status: done (0fb65ce).** Finished `cc/` tasks appear in the Inbox as "Ready to ship" and have Ship it on the task page.
+Pushes with the person's own git login, then opens the PR via API (Bitbucket Cloud/Server, GitLab with a token from
+Settings › Shipping, encrypted; GitHub via `gh`), else opens the host's new-PR page with the description on the clipboard.
+Refuses non-`cc/` branches and uncommitted changes; never merges. Tested against a local Bitbucket Server stub.
 - Push on approval and open a Bitbucket PR with the generated description.
