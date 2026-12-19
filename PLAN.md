@@ -192,6 +192,13 @@ payments/database/security changes are always reviewed; one automatic fix round 
 checks, two in total; check installs never write lockfiles. Not yet exercised for real: the
 fix-after-failed-checks and fix-after-must-fix paths.
 
+Status 2026-12-19: UI and UX redesign shipped, matching the approved prototype. Sidebar with
+Inbox, Active work, projects, agent status and account; a page per task with the routine bar
+(plan, build, checks, review, ship), Handover / Changes / live Activity; ⌘K Jump to, ⌘N New task;
+Settings in sections (Account, Your AI models, How agents work, Data); first-run setup; dark
+mode follows macOS. New setting: ask for every plan. Finished tasks can be sent back with
+"Ask for changes". The Ship button waits for Phase 8.
+
 ## Phase 7: Claude as brain, self-hosted models as workers
 - Model registry in Settings: name, endpoint (OpenAI-compatible), key, context size, strengths.
 - Small jobs: MCP tool `delegate(model, job, files)`: Claude hands a bounded job (write tests for

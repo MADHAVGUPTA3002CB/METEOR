@@ -177,7 +177,7 @@ function callRoutineTool(name: string, args: Json): Json | null {
       areas: strArr(args.areas, 11),
       autoApproved: false
     }
-    plan.autoApproved = plan.size === 'small' && plan.risk === 'low' && !plan.areas.some((a) => SENSITIVE.includes(a))
+    plan.autoApproved = process.env.CC_PLAN_APPROVAL !== 'all' && plan.size === 'small' && plan.risk === 'low' && !plan.areas.some((a) => SENSITIVE.includes(a))
     db.prepare("UPDATE tasks SET plan = ?, risk = ?, note = ?, updated_at = datetime('now') WHERE id = ?").run(
       JSON.stringify(plan),
       plan.risk,

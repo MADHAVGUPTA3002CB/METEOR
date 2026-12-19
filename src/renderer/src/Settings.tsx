@@ -3,10 +3,84 @@ import type { Account, AppState, Settings as SettingsT, SystemStatus } from '../
 import { cleanError } from './lib'
 import ModelsCard from './ModelsCard'
 
-export default function Settings({ state, status }: { state: AppState; status: SystemStatus | null }) {
-  const [account, setAccount] = useState<Account | null>(null)
+export type SettingsSection = 'account' | 'models' | 'agents' | 'data'
+const SECTIONS: [SettingsSection, string][] = [['account', 'Account'], ['models', 'Your AI models'], ['agents', 'How agents work'], ['data', 'Data']]
+
+export default function Settings({ state, status, section, onSection, onAccountChanged, onReplaySetup }: {
+  state: AppState
+  status: SystemStatus | null
+  section: SettingsSection
+  onSection: (s: SettingsSection) => void
+  onAccountChanged: () => void
+  onReplaySetup: () => void
+}) {
   const [settings, setSettings] = useState<SettingsT | null>(null)
-  const [waitingForSignIn, setWaitingForSignIn] = useState(false)
+  useEffect(() => { window.cc.getSettings().then(setSettings) }, [])
+  const update = async (next: Partial<SettingsT>) => {
+    setSettings(await window.cc.setSettings(next))
+    onAccountChanged()
+  }
+
+  return (
+    <div className="page">
+      <h1 className="h1">Settings</h1>
+      <div className="settings">
+        <nav aria-label="Settings sections">
+          {SECTIONS.map(([k, label]) => (
+            <button key={k} className={`nav ${section === k ? 'on' : ''}`} aria-current={section === k ? 'page' : undefined} onClick={() => onSection(k)}>{label}</button>
+          ))}
+        </nav>
+        <div>
+          {section === 'account' && <AccountSection settings={settings} update={update} onAccountChanged={onAccountChanged} />}
+          {section === 'models' && (
+            <>
+              <h2 className="h2">Your AI models</h2>
+              <p className="muted" style={{ margin: 0 }}>
+                Models you host yourself or your company provides: vLLM, Ollama, LM Studio, or any server with an OpenAI-compatible
+                API. Claude stays in charge: it hands them focused jobs, such as tests, docs and summaries, then checks their work. A
+                server is used only while it can be reached, so an office-only server is simply skipped elsewhere.
+              </p>
+              <ModelsCard />
+            </>
+          )}
+          {section === 'agents' && (
+            <>
+              <h2 className="h2">How agents work</h2>
+              <p className="muted" style={{ margin: 0 }}>Every task follows the same routine: plan, build, checks, review, ship. You choose how often plans come to you.</p>
+              <h3 style={{ margin: '8px 0 0', fontSize: 15 }}>Plans</h3>
+              <div className="options" role="group" aria-label="Plans">
+                {([
+                  ['risky', 'Ask me only for risky or large plans', 'Recommended. Small, low-risk plans that touch no payments, databases or security go ahead on their own.'],
+                  ['all', 'Ask me for every plan', 'Nothing is built until you approve its plan.']
+                ] as const).map(([k, label, detail]) => (
+                  <button key={k} className="option" aria-pressed={settings?.planApproval === k} onClick={() => update({ planApproval: k })}>
+                    <span className="ring" />
+                    <span><span className="l">{label}</span><span className="t">{detail}</span></span>
+                  </button>
+                ))}
+              </div>
+              <h3 style={{ margin: '12px 0 0', fontSize: 15 }}>Always on</h3>
+              <ul className="muted" style={{ margin: 0, paddingLeft: 20, display: 'grid', gap: 4 }}>
+                <li>Command Center runs your project's type checks, lint and tests itself after every task, and sends failures back once.</li>
+                <li>A second engineer reviews medium and high-risk changes, and anything touching payments, databases or security.</li>
+                <li>Agents work on their own branches. They never push or touch your main branch.</li>
+              </ul>
+            </>
+          )}
+          {section === 'data' && <DataSection state={state} status={status} onReplaySetup={onReplaySetup} />}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function AccountSection({ settings, update, onAccountChanged }: {
+  settings: SettingsT | null
+  update: (next: Partial<SettingsT>) => Promise<void>
+  onAccountChanged: () => void
+}) {
+  const [account, setAccount] = useState<Account | null>(null)
+  const [waiting, setWaiting] = useState(false)
   const [key, setKey] = useState('')
   const [msg, setMsg] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -15,22 +89,20 @@ export default function Settings({ state, status }: { state: AppState; status: S
   const refresh = useCallback(async () => {
     const a = await window.cc.account()
     setAccount(a)
+    onAccountChanged()
     return a
-  }, [])
+  }, [onAccountChanged])
 
   useEffect(() => {
     refresh()
-    window.cc.getSettings().then(setSettings)
-    return () => {
-      if (poll.current) clearInterval(poll.current)
-    }
-  }, [refresh])
+    return () => { if (poll.current) clearInterval(poll.current) }
+  }, [])
 
   const signIn = async () => {
     setError(null)
     try {
       await window.cc.signIn()
-      setWaitingForSignIn(true)
+      setWaiting(true)
       let tries = 0
       if (poll.current) clearInterval(poll.current)
       poll.current = setInterval(async () => {
@@ -38,17 +110,12 @@ export default function Settings({ state, status }: { state: AppState; status: S
         const a = await refresh()
         if (a.loggedIn || tries > 60) {
           clearInterval(poll.current!)
-          setWaitingForSignIn(false)
+          setWaiting(false)
         }
       }, 3000)
     } catch (e) {
       setError(cleanError(e))
     }
-  }
-
-  const update = async (next: Partial<SettingsT>) => {
-    setSettings(await window.cc.setSettings(next))
-    refresh()
   }
 
   const saveKey = async () => {
@@ -65,118 +132,98 @@ export default function Settings({ state, status }: { state: AppState; status: S
   }
 
   const plan = account?.subscriptionType ? `Claude ${account.subscriptionType[0].toUpperCase()}${account.subscriptionType.slice(1)}` : null
-  const hasSample = state.projects.some((p) => p.isSample)
+  const initials = (account?.email ?? '?').slice(0, 2).toUpperCase()
 
   return (
-    <section aria-label="Settings" style={{ display: 'flex', flexDirection: 'column', gap: 20, maxWidth: 760 }}>
-      <h1 className="serif" style={{ margin: 0, fontSize: 40 }}>Settings</h1>
-
-      <div className="card">
-        <h2>Claude account</h2>
+    <>
+      <h2 className="h2">Account</h2>
+      <div className="card" style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '18px 20px' }}>
         {!account ? (
-          <p className="muted">Checking…</p>
+          <span className="muted">Checking…</span>
         ) : account.loggedIn ? (
-          <div className="row" style={{ alignItems: 'center' }}>
-            <div>
-              <div className="label">Signed in{plan ? ` · ${plan}` : ''}</div>
-              <div className="detail">
-                {[account.email, account.orgName, account.authMethod === 'claude.ai' ? 'claude.ai account' : account.authMethod].filter(Boolean).join(' · ')}
-              </div>
-            </div>
-            <span className="state ok"><span className="dot" aria-hidden="true" />Ready</span>
+          <>
+            <span className="avatar" style={{ width: 40, height: 40 }}>{initials}</span>
+            <span style={{ flex: 1, minWidth: 0 }}>
+              <span className="label" style={{ display: 'block' }}>Signed in to Claude{plan ? ` · ${plan}` : ''}</span>
+              <span className="detail" style={{ display: 'block' }}>
+                {[account.email, account.orgName].filter(Boolean).join(' · ')}.{' '}
+                {account.agentsAtOnce === 1
+                  ? 'One agent works at a time on your plan; the rest wait their turn.'
+                  : `Up to ${account.agentsAtOnce} agents work side by side.`}
+              </span>
+            </span>
+            <button className="btn" onClick={signIn}>Switch account</button>
+          </>
+        ) : (
+          <>
+            <span style={{ flex: 1 }}>
+              <span className="label" style={{ display: 'block' }}>Not signed in</span>
+              <span className="detail" style={{ display: 'block' }}>
+                {waiting ? 'Finish signing in in the browser window. This updates by itself.'
+                  : 'Sign in with your Claude account. Claude Code handles the sign-in; Command Center never sees your password.'}
+              </span>
+            </span>
+            <button className="btn pri" onClick={signIn} disabled={waiting}>{waiting ? 'Waiting…' : 'Sign in to Claude'}</button>
+          </>
+        )}
+      </div>
+
+      <h3 style={{ margin: '8px 0 0', fontSize: 15 }}>How Command Center reaches Claude</h3>
+      <div className="options" role="group" aria-label="Connection">
+        <button className="option" aria-pressed={settings?.connection === 'claude-login'} onClick={() => update({ connection: 'claude-login' })}>
+          <span className="ring" />
+          <span><span className="l">Your Claude login</span><span className="t">For your own use, on any of your Macs. Uses your Claude plan and its limits.</span></span>
+        </button>
+        <button className="option" aria-pressed={settings?.connection === 'api-key'} disabled={!account?.hasApiKey} onClick={() => update({ connection: 'api-key' })}>
+          <span className="ring" />
+          <span>
+            <span className="l">An API key</span>
+            <span className="t">For anyone else using this app. Billed per use through the Claude Console.{!account?.hasApiKey ? ' Add a key below first.' : ''}</span>
+          </span>
+        </button>
+      </div>
+      <div className="form">
+        {account?.hasApiKey ? (
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <span className="small muted">An API key is saved on this Mac.</span>
+            <button className="link" onClick={async () => { await window.cc.clearApiKey(); refresh(); update({}) }}>Remove key</button>
           </div>
         ) : (
-          <div className="row" style={{ alignItems: 'center' }}>
-            <div>
-              <div className="label">Not signed in</div>
-              <div className="detail">
-                {waitingForSignIn
-                  ? 'Finish signing in in the browser window. This updates by itself.'
-                  : 'Sign in with your Claude account. Claude Code handles the sign-in; Command Center never sees your password.'}
-              </div>
-            </div>
-            <button className="primary" onClick={signIn} disabled={waitingForSignIn}>
-              {waitingForSignIn ? 'Waiting…' : 'Sign in to Claude'}
-            </button>
-          </div>
-        )}
-        {account?.loggedIn && (
-          <p className="small muted" style={{ margin: '10px 0 0' }}>
-            {account.agentsAtOnce === 1
-              ? 'Agents work one at a time to stay within your plan. Other tasks wait their turn.'
-              : `Up to ${account.agentsAtOnce} agents work at once on your plan.`}
-          </p>
-        )}
-        <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
-          <button className="link" onClick={refresh}>Check again</button>
-          {account?.loggedIn && <button className="link" onClick={signIn}>Switch account</button>}
-        </div>
-      </div>
-
-      <div className="card">
-        <h2>How Command Center connects to Claude</h2>
-        <fieldset style={{ border: 0, padding: 0, margin: 0, display: 'grid', gap: 10 }}>
-          <legend className="sr-only" style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)' }}>Connection</legend>
-          <label className="option" style={{ cursor: 'pointer' }} aria-pressed={settings?.connection === 'claude-login'}>
-            <input type="radio" name="conn" checked={settings?.connection === 'claude-login'} onChange={() => update({ connection: 'claude-login' })} style={{ marginTop: 4 }} />
-            <span>
-              <span className="l">Your Claude sign-in</span>
-              <span className="t">Uses your claude.ai plan and its limits. For your own use, on any of your Macs.</span>
+          <label>
+            API key (from platform.claude.com)
+            <span style={{ display: 'flex', gap: 8 }}>
+              <input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder="sk-ant-…" style={{ flex: 1 }} autoComplete="off" />
+              <button className="btn" onClick={saveKey} disabled={!key.trim()}>Save key</button>
             </span>
           </label>
-          <label className="option" style={{ cursor: 'pointer' }} aria-pressed={settings?.connection === 'api-key'}>
-            <input type="radio" name="conn" checked={settings?.connection === 'api-key'} disabled={!account?.hasApiKey} onChange={() => update({ connection: 'api-key' })} style={{ marginTop: 4 }} />
-            <span>
-              <span className="l">Anthropic API key</span>
-              <span className="t">
-                Billed per use through the Claude Console, separate from claude.ai plans. This is the way to use
-                Command Center when you share it with other people.
-              </span>
-            </span>
-          </label>
-        </fieldset>
-        <div className="form" style={{ marginTop: 12, border: 0, padding: 0 }}>
-          {account?.hasApiKey ? (
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-              <span className="small muted">An API key is saved on this Mac.</span>
-              <button className="link" onClick={async () => { await window.cc.clearApiKey(); refresh(); window.cc.getSettings().then(setSettings) }}>Remove key</button>
-            </div>
-          ) : (
-            <label>
-              API key (from platform.claude.com)
-              <span style={{ display: 'flex', gap: 8 }}>
-                <input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder="sk-ant-…" style={{ flex: 1 }} autoComplete="off" />
-                <button className="link" onClick={saveKey} disabled={!key.trim()}>Save key</button>
-              </span>
-            </label>
-          )}
-          {msg && <p className="small" style={{ color: 'var(--accent)', margin: 0 }}>{msg}</p>}
-          {error && <p className="err">{error}</p>}
-        </div>
+        )}
+        {msg && <p className="small" style={{ color: 'var(--accent)', margin: 0 }}>{msg}</p>}
+        {error && <p className="err">{error}</p>}
       </div>
+    </>
+  )
+}
 
-      <ModelsCard />
-
-      <div className="card">
-        <h2>Sample data</h2>
-        <div className="row" style={{ alignItems: 'center' }}>
-          <div>
-            <div className="label">Example projects</div>
-            <div className="detail">Example projects and decisions, to try the screens. Clearly marked "(sample)".</div>
-          </div>
-          {hasSample ? (
-            <button className="link" onClick={() => window.cc.clearSample()}>Remove sample data</button>
-          ) : (
-            <button className="link" onClick={() => window.cc.loadSample()}>Load sample data</button>
-          )}
-        </div>
+function DataSection({ state, status, onReplaySetup }: { state: AppState; status: SystemStatus | null; onReplaySetup: () => void }) {
+  const hasSample = state.projects.some((p) => p.isSample)
+  return (
+    <>
+      <h2 className="h2">Data</h2>
+      <p className="muted" style={{ margin: 0 }}>
+        Everything stays on this Mac{status ? <>, in <span className="mono">{status.db.file.replace(/^\/Users\/[^/]+/, '~').replace(/\/[^/]+$/, '')}</span></> : ''}.
+        Agents work in copies of your repos (git worktrees) on their own branches.
+      </p>
+      <div className="actions">
+        <button className="btn" onClick={onReplaySetup}>Show the first-run setup again</button>
+        {hasSample
+          ? <button className="btn" onClick={() => window.cc.clearSample()}>Remove sample data</button>
+          : <button className="btn" onClick={() => window.cc.loadSample()}>Load sample data</button>}
       </div>
-
       {status && (
         <p className="small muted" style={{ margin: 0 }}>
-          Command Center {status.app.version} · {status.engine.ok ? status.engine.version : 'Claude Code not found'}
+          Command Center {status.app.version} · {status.engine.ok ? `Claude Code ${status.engine.version}` : 'Claude Code not found'}
         </p>
       )}
-    </section>
+    </>
   )
 }

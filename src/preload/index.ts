@@ -12,6 +12,7 @@ export interface SystemStatus {
 
 export interface Settings {
   connection: 'claude-login' | 'api-key'
+  planApproval: 'risky' | 'all'
 }
 
 export interface Account {
@@ -84,7 +85,7 @@ const api = {
     ipcRenderer.invoke('project:create', input),
   createTask: (input: { projectId: string; text: string }): Promise<Task> => ipcRenderer.invoke('task:create', input),
   stopTask: (id: string): Promise<void> => ipcRenderer.invoke('task:stop', id),
-  resumeTask: (id: string): Promise<void> => ipcRenderer.invoke('task:resume', id),
+  resumeTask: (id: string, note?: string): Promise<void> => ipcRenderer.invoke('task:resume', id, note),
   activity: (id: string): Promise<ActivityItem[]> => ipcRenderer.invoke('task:activity', id),
   openFolder: (id: string): Promise<void> => ipcRenderer.invoke('task:openFolder', id),
   decide: (id: string, choice: number, note?: string): Promise<Decision> => ipcRenderer.invoke('decision:decide', id, choice, note),

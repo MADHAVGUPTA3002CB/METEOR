@@ -45,14 +45,6 @@ export default function ModelsCard() {
 
   return (
     <div className="card">
-      <h2>Your AI models</h2>
-      <p className="small muted" style={{ margin: '0 0 6px' }}>
-        Models you host yourself or your company provides: vLLM, Ollama, LM Studio, or any server with an
-        OpenAI-compatible API. Claude stays in charge and hands them smaller jobs, like tests, docs and summaries,
-        then checks their work. A server is used only while it can be reached, so an office-only server is
-        simply skipped elsewhere.
-      </p>
-
       {servers?.map((s) => {
         const offered = s.models.filter((m) => !s.hidden.includes(m)).length
         return (

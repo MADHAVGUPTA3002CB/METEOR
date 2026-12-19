@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, powerSaveBlocker, shell, Tray } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerSaveBlocker, shell, Tray } from 'electron'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { accountStatus, ApiKeyStore, openSignIn } from './account'
@@ -29,6 +29,8 @@ type Connection = 'claude-login' | 'api-key'
 
 interface Settings {
   connection: Connection
+  // 'risky': small, low-risk plans go ahead on their own. 'all': every plan waits for you.
+  planApproval: 'risky' | 'all'
 }
 
 // How many agents run at once is decided by the plan, not by a setting:
@@ -56,7 +58,7 @@ let engineError: string | null = null
 let win: BrowserWindow | null = null
 let tray: Tray | null = null
 let keepAwakeId: number | null = null
-let settings: Settings = { connection: 'claude-login' }
+let settings: Settings = { connection: 'claude-login', planApproval: 'risky' }
 let claudeBinary: string | undefined
 let apiKeys: ApiKeyStore
 let models: Models
@@ -74,6 +76,7 @@ function loadSettings(): void {
     /* defaults */
   }
   if (settings.connection !== 'api-key') settings.connection = 'claude-login'
+  if (settings.planApproval !== 'all') settings.planApproval = 'risky'
 }
 
 function saveSettings(): void {
@@ -240,6 +243,7 @@ async function initEngine(dbFile: string): Promise<void> {
               CC_DB: dbFile,
               CC_TASK_ID: taskId,
               CC_ROLE: engineId === taskId ? 'worker' : 'reviewer',
+              CC_PLAN_APPROVAL: settings.planApproval,
               CC_TASK_CWD: store.getTask(taskId)?.worktree ?? '',
               CC_CONTEXT: (() => {
                 const t = store.getTask(taskId)
@@ -303,6 +307,7 @@ function registerIpc(dbFile: string): void {
   ipcMain.handle('settings:get', () => settings)
   ipcMain.handle('settings:set', (_e, next: Partial<Settings>) => {
     if (next.connection === 'api-key' || next.connection === 'claude-login') settings.connection = next.connection
+    if (next.planApproval === 'risky' || next.planApproval === 'all') settings.planApproval = next.planApproval
     saveSettings()
     orchestrator?.pump()
     return settings
@@ -399,9 +404,16 @@ function registerIpc(dbFile: string): void {
     return task
   })
   ipcMain.handle('task:stop', (_e, taskId: string) => requireEngine().stopTask(taskId))
-  ipcMain.handle('task:resume', async (_e, taskId: string) => {
+  ipcMain.handle('task:resume', async (_e, taskId: string, note?: string) => {
     await ensureConnected()
-    requireEngine().resumeTask(taskId, 'Continue the task from where you left off.')
+    const text = (note ?? '').trim()
+    const done = store.getTask(taskId)?.status === 'done'
+    requireEngine().resumeTask(
+      taskId,
+      done && text
+        ? `The person reviewed your handover and asks for changes:\n${text}\n\nMake them, prove them with tests, commit, and call finish_task again.`
+        : `Continue the task from where you left off.${text ? `\nA note from the person: ${text}` : ''}`
+    )
   })
   ipcMain.handle('task:activity', (_e, taskId: string) => toActivity(store.recentEvents(taskId, 400)))
   ipcMain.handle('task:openFolder', (_e, taskId: string) => {
@@ -469,80 +481,65 @@ function startAutotest(): void {
   }, Number(process.env.CC_AUTOTEST_TIMEOUT_MS ?? 600000))
 }
 
+// Screenshots for checking the screens. CC_SNAPSHOT_REAL uses an autotest's data folder (copied into CC_SNAPSHOT/data).
 async function takeSnapshots(): Promise<void> {
-  if (process.env.CC_SNAPSHOT_REAL) return takeRealSnapshots()
-  store.loadSample()
+  const real = !!process.env.CC_SNAPSHOT_REAL
+  if (!real) store.loadSample()
   createWindow()
   const w = win!
   await new Promise<void>((r) => w.webContents.once('did-finish-load', () => r()))
+  w.setSize(1360, 900)
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+  const js = (code: string) => w.webContents.executeJavaScript(code)
+  const click = (sel: string, text: string) =>
+    js(`[...document.querySelectorAll(${JSON.stringify(sel)})].find(b => b.textContent.includes(${JSON.stringify(text)}))?.click()`)
   const shot = async (name: string) => {
     await wait(900)
     const img = await w.webContents.capturePage()
     writeFileSync(join(SNAPSHOT!, `${name}.png`), img.toPNG())
   }
-  await shot('1-today')
-  await w.webContents.executeJavaScript("document.querySelectorAll('.option')[0]?.click()")
-  await shot('2-today-picked')
-  await w.webContents.executeJavaScript("document.querySelectorAll('.seg button')[1].click()")
-  await shot('3-projects')
-  await w.webContents.executeJavaScript("document.querySelector('.proj-head')?.click()")
-  await shot('4-projects-open')
-  if (process.env.CC_SNAPSHOT_REPO) {
-    const p = store.createProject({ name: 'shop', repoPath: process.env.CC_SNAPSHOT_REPO, goal: null })
-    await context.ensure(p)
-    await w.webContents.executeJavaScript("document.querySelectorAll('.seg button')[1].click()")
-    await wait(600)
-    await w.webContents.executeJavaScript("[...document.querySelectorAll('.proj-head')].find(b => b.textContent.includes('shop'))?.click()")
-    await wait(1200)
-    await w.webContents.executeJavaScript("[...document.querySelectorAll('.proj-head')].find(b => b.textContent.includes('shop'))?.scrollIntoView()")
-    await shot('9-project-context')
-  }
-  await w.webContents.executeJavaScript("[...document.querySelectorAll('button')].find(b => b.textContent.includes('Pick up existing work'))?.click()")
-  await wait(2500)
-  await shot('6-pickup')
-  await w.webContents.executeJavaScript("[...document.querySelectorAll('header button')].find(b => b.textContent.trim().endsWith('Settings'))?.click()")
-  await wait(2500)
-  await shot('7-settings')
-  await w.webContents.executeJavaScript("window.scrollTo(0, document.body.scrollHeight)")
-  await wait(800)
-  await shot('8-settings-models')
-  w.setSize(560, 900)
-  await w.webContents.executeJavaScript("document.querySelectorAll('.seg button')[0].click()")
-  await shot('5-narrow')
-  app.quit()
-}
-
-// Screenshots of real task data (an autotest's data folder copied into CC_SNAPSHOT/data).
-async function takeRealSnapshots(): Promise<void> {
-  const dir = process.env.CC_SNAPSHOT!
-  createWindow()
-  const w = win!
-  await new Promise<void>((r) => w.webContents.once('did-finish-load', () => r()))
-  w.setSize(1280, 1000)
-  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
-  const js = (code: string) => w.webContents.executeJavaScript(code)
-  const shot = async (name: string) => {
-    await wait(700)
-    const img = await w.webContents.capturePage()
-    writeFileSync(join(dir, `${name}.png`), img.toPNG())
-  }
+  if (process.env.CC_SNAPSHOT_THEME) nativeTheme.themeSource = process.env.CC_SNAPSHOT_THEME as 'light' | 'dark'
   await wait(1500)
-  await shot('r1-plan-card')
-  await js("document.querySelectorAll('.seg button')[1].click()")
-  await wait(500)
-  await js("document.querySelector('.proj-head')?.click()")
-  await wait(500)
-  await js("[...document.querySelectorAll('.task .actions button')].find(b => /Handover|Details/.test(b.textContent))?.click()")
+  if (!real) {
+    await shot('0-setup')
+    await click('button', "I'll do this later")
+  }
+  await shot('1-inbox')
+  await js("document.querySelector('.option')?.click()")
+  await shot('2-inbox-picked')
+  await click('.nav', 'Active work')
+  await shot('3-active')
+  await js("document.querySelector('.trow')?.click()")
+  await wait(800)
+  await shot('4-task')
+  await click('.tab', 'Changes')
   await wait(1200)
-  await js("document.querySelector('.details')?.scrollIntoView()")
-  await shot('r2-handover')
-  await js("window.scrollBy(0, 700)")
-  await shot('r3-handover-more')
-  await js("[...document.querySelectorAll('.details .seg button')].find(b => b.textContent === 'Changes')?.click()")
-  await wait(1200)
-  await js("document.querySelector('.details')?.scrollIntoView()")
-  await shot('r4-changes')
+  await shot('5-task-changes')
+  await click('.tab', 'Activity')
+  await shot('6-task-activity')
+  await js("document.querySelector('.side .nav .pdot')?.closest('button')?.click()")
+  await shot('7-project')
+  await js("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true }))")
+  await shot('8-palette')
+  await js("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))")
+  await js("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', metaKey: true }))")
+  await shot('9-new-task')
+  await js("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))")
+  await click('.nav', 'Settings')
+  await wait(1500)
+  await shot('10-settings')
+  await click('.settings .nav', 'How agents work')
+  await shot('11-settings-agents')
+  nativeTheme.themeSource = nativeTheme.shouldUseDarkColors ? 'light' : 'dark'
+  await click('.nav', 'Inbox')
+  await shot('12-other-theme-inbox')
+  await click('.nav', 'Active work')
+  await js("document.querySelector('.trow')?.click()")
+  await shot('13-other-theme-task')
+  nativeTheme.themeSource = (process.env.CC_SNAPSHOT_THEME as 'light' | 'dark') ?? 'system'
+  w.setSize(620, 900)
+  await click('.nav', 'Inbox')
+  await shot('14-narrow')
   app.quit()
 }
 
