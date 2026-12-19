@@ -11,6 +11,7 @@ const short = (s: unknown, n = 140) => {
 
 function describeTool(name: string, input: Record<string, unknown>): ActivityItem {
   if (name === 'mcp__cc__request_decision') return { kind: 'decision', text: `Asked you: ${short(input.question)}` }
+  if (name === 'mcp__cc__delegate_to_model') return { kind: 'tool', text: `Asked ${input.model}: ${short(input.job)}` }
   if (name === 'mcp__cc__report_progress') return { kind: 'progress', text: `${input.percent}% · ${short(input.note)}` }
   switch (name) {
     case 'Bash':

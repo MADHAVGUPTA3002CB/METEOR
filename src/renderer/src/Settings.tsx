@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Account, AppState, Settings as SettingsT, SystemStatus } from '../../preload'
 import { cleanError } from './lib'
+import ModelsCard from './ModelsCard'
 
 export default function Settings({ state, status }: { state: AppState; status: SystemStatus | null }) {
   const [account, setAccount] = useState<Account | null>(null)
@@ -153,6 +154,8 @@ export default function Settings({ state, status }: { state: AppState; status: S
           {error && <p className="err">{error}</p>}
         </div>
       </div>
+
+      <ModelsCard />
 
       <div className="card">
         <h2>Sample data</h2>

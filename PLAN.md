@@ -185,5 +185,12 @@ self-hosted models do the volume work at full potential.
 - Cheap indexing: self-hosted models write module notes for the repo context (Phase 5).
 - Routing: Claude decides; the app shows which model did what.
 
+Status 2026-12-19: "Your AI models" built (small-jobs path). Settings → Your AI models takes any
+OpenAI-compatible server (address, optional key, stored encrypted). Servers are checked at start and
+every 5 minutes; agents get a delegate_to_model tool only while at least one model is reachable. Keys
+stay in the app; the per-task tool server reaches the app over a private local socket. Tested end to
+end with a stand-in server: Claude delegated, reviewed, committed. Not yet: OpenCode worker engine for
+big jobs; testing against the real office server (needs the office network).
+
 ## Phase 8: Shipping
 - Push on approval and open a Bitbucket PR with the generated description.

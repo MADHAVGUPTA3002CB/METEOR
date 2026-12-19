@@ -36,6 +36,18 @@ export interface ExistingSession {
   imported: boolean
 }
 
+export interface ModelServer {
+  id: string
+  name: string
+  baseUrl: string
+  hasKey: boolean
+  hidden: string[]
+  status: 'unknown' | 'ok' | 'unreachable'
+  models: string[]
+  error?: string
+  checkedAt?: number
+}
+
 const api = {
   status: (): Promise<SystemStatus> => ipcRenderer.invoke('system:status'),
   getState: (): Promise<AppState> => ipcRenderer.invoke('state:get'),
@@ -62,7 +74,17 @@ const api = {
   setApiKey: (key: string): Promise<void> => ipcRenderer.invoke('apiKey:set', key),
   clearApiKey: (): Promise<void> => ipcRenderer.invoke('apiKey:clear'),
   listSessions: (): Promise<ExistingSession[]> => ipcRenderer.invoke('sessions:list'),
-  importSession: (id: string): Promise<Task> => ipcRenderer.invoke('sessions:import', id)
+  importSession: (id: string): Promise<Task> => ipcRenderer.invoke('sessions:import', id),
+  listModels: (): Promise<ModelServer[]> => ipcRenderer.invoke('models:list'),
+  addModelServer: (input: { name?: string; url: string; key?: string }): Promise<ModelServer> => ipcRenderer.invoke('models:add', input),
+  removeModelServer: (id: string): Promise<void> => ipcRenderer.invoke('models:remove', id),
+  checkModels: (): Promise<ModelServer[]> => ipcRenderer.invoke('models:check'),
+  setModelHidden: (id: string, model: string, hidden: boolean): Promise<void> => ipcRenderer.invoke('models:setHidden', id, model, hidden),
+  onModelsChanged: (cb: () => void): (() => void) => {
+    const fn = () => cb()
+    ipcRenderer.on('models:changed', fn)
+    return () => ipcRenderer.removeListener('models:changed', fn)
+  }
 }
 
 contextBridge.exposeInMainWorld('cc', api)

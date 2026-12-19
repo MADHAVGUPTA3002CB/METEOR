@@ -2,6 +2,8 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, p
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { accountStatus, ApiKeyStore, openSignIn } from './account'
+import { bridgeSocketPath, startBridge, type Bridge } from './bridge'
+import { Models } from './models'
 import { toActivity } from './activity'
 import { openDatabase, tableCounts, type DB } from './db'
 import { checkClaude, ClaudeCliEngine, findClaude, loginShellPath } from './engine/claudeCli'
@@ -55,6 +57,8 @@ let keepAwakeId: number | null = null
 let settings: Settings = { connection: 'claude-login' }
 let claudeBinary: string | undefined
 let apiKeys: ApiKeyStore
+let models: Models
+let bridge: Bridge | null = null
 const notified = new Set<string>()
 
 const userData = () => app.getPath('userData')
@@ -179,13 +183,19 @@ async function initEngine(dbFile: string): Promise<void> {
             type: 'stdio',
             command: process.execPath,
             args: [mcpScript],
-            env: { ELECTRON_RUN_AS_NODE: '1', CC_DB: dbFile, CC_TASK_ID: taskId }
+            env: {
+              ELECTRON_RUN_AS_NODE: '1',
+              CC_DB: dbFile,
+              CC_TASK_ID: taskId,
+              ...(bridge ? { CC_BRIDGE: bridge.socket, CC_BRIDGE_TOKEN: bridge.token } : {})
+            }
           }
         }
       }),
     allowedTools: [
       'mcp__cc__request_decision',
       'mcp__cc__report_progress',
+      'mcp__cc__delegate_to_model',
       'WebSearch',
       'WebFetch',
       'Bash(npm *)', 'Bash(npx *)', 'Bash(pnpm *)', 'Bash(yarn *)', 'Bash(node *)',
@@ -266,6 +276,15 @@ function registerIpc(dbFile: string): void {
       saveSettings()
     }
   })
+
+  ipcMain.handle('models:list', () => models.list())
+  ipcMain.handle('models:add', (_e, input: { name?: string; url: string; key?: string }) => models.add(input))
+  ipcMain.handle('models:remove', (_e, id: string) => models.remove(id))
+  ipcMain.handle('models:check', async () => {
+    await models.checkAll()
+    return models.list()
+  })
+  ipcMain.handle('models:setHidden', (_e, id: string, model: string, hidden: boolean) => models.setHidden(id, model, hidden))
 
   ipcMain.handle('sessions:list', async () => {
     const imported = new Set(store.getState().tasks.map((t) => t.sessionId).filter(Boolean))
@@ -405,6 +424,9 @@ async function takeSnapshots(): Promise<void> {
   await w.webContents.executeJavaScript("[...document.querySelectorAll('header button')].find(b => b.textContent.trim().endsWith('Settings'))?.click()")
   await wait(2500)
   await shot('7-settings')
+  await w.webContents.executeJavaScript("window.scrollTo(0, document.body.scrollHeight)")
+  await wait(800)
+  await shot('8-settings-models')
   w.setSize(560, 900)
   await w.webContents.executeJavaScript("document.querySelectorAll('.seg button')[0].click()")
   await shot('5-narrow')
@@ -420,6 +442,24 @@ app.whenReady().then(async () => {
   store = new Store(db)
   store.recoverInterrupted()
   store.onChange(onStoreChange)
+  models = new Models(join(userData(), 'models.json'))
+  models.onChange(() => win?.webContents.send('models:changed'))
+  try {
+    bridge = await startBridge({ socketPath: bridgeSocketPath(app.getPath('temp')), models, store })
+  } catch (err) {
+    console.error('Helper-model bridge failed to start:', err)
+  }
+  // Test hook: comma-separated server addresses to add (only in autotest/snapshot runs, which use their own data).
+  if (process.env.CC_AUTOTEST_MODEL_URL && (AUTOTEST || SNAPSHOT)) {
+    for (const [i, url] of process.env.CC_AUTOTEST_MODEL_URL.split(',').entries()) {
+      await models
+        .add({ name: i === 0 ? 'Test models' : `Office models`, url, key: process.env.CC_AUTOTEST_MODEL_KEY })
+        .catch((e) => console.error(e))
+    }
+  }
+  // Agents only see models whose server answers; check now and every 5 minutes.
+  models.checkAll().catch(() => {})
+  setInterval(() => models.checkAll().catch(() => {}), 5 * 60 * 1000).unref()
   await initEngine(dbFile)
   refreshAccount().catch(() => {})
   registerIpc(dbFile)
@@ -440,4 +480,7 @@ app.on('window-all-closed', () => {
 })
 
 app.on('before-quit', () => orchestrator?.stopAll())
-app.on('will-quit', () => db?.close())
+app.on('will-quit', () => {
+  bridge?.close()
+  db?.close()
+})

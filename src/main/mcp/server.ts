@@ -4,6 +4,7 @@
 // notices through the agent's stream and refreshes.
 import Database from 'better-sqlite3'
 import { randomUUID } from 'node:crypto'
+import { request } from 'node:http'
 import { createInterface } from 'node:readline'
 
 const DB_FILE = process.env.CC_DB
@@ -71,11 +72,86 @@ const TOOLS = [
 
 type Json = Record<string, unknown>
 
+// ---- Helper models, through the app (CC_BRIDGE socket + CC_BRIDGE_TOKEN) ----
+const BRIDGE = process.env.CC_BRIDGE
+const BRIDGE_TOKEN = process.env.CC_BRIDGE_TOKEN ?? ''
+
+function bridge(method: 'GET' | 'POST', path: string, body?: Json, timeoutMs = 10000): Promise<Json> {
+  return new Promise((ok, fail) => {
+    if (!BRIDGE) return fail(new Error('Command Center is not connected.'))
+    const data = body ? JSON.stringify(body) : undefined
+    const req = request(
+      { socketPath: BRIDGE, path, method, headers: { 'x-cc-token': BRIDGE_TOKEN, 'content-type': 'application/json' }, timeout: timeoutMs },
+      (res) => {
+        let s = ''
+        res.setEncoding('utf8')
+        res.on('data', (c) => (s += c))
+        res.on('end', () => {
+          try {
+            const j = JSON.parse(s)
+            if ((res.statusCode ?? 500) >= 400) fail(new Error(String(j.error ?? res.statusCode)))
+            else ok(j)
+          } catch (e) {
+            fail(e)
+          }
+        })
+      }
+    )
+    req.on('timeout', () => req.destroy(new Error('Command Center did not answer in time.')))
+    req.on('error', fail)
+    if (data) req.write(data)
+    req.end()
+  })
+}
+
+async function availableModels(): Promise<{ model: string; server: string }[]> {
+  try {
+    const r = await bridge('GET', '/models')
+    return (r.models as { model: string; server: string }[]) ?? []
+  } catch {
+    return []
+  }
+}
+
+function delegateTool(models: { model: string; server: string }[]) {
+  const list = models.map((m) => `${m.model} (on ${m.server})`).join(', ')
+  return {
+    name: 'delegate_to_model',
+    description:
+      `Hand a bounded, well-specified job to one of the person's own AI models, to save your effort for ` +
+      `planning, judgement and review. Available now: ${list}. Good jobs: write tests for a given file, ` +
+      `draft docs or comments, summarise a module, a mechanical refactor of given code, boilerplate. ` +
+      `Not for: design decisions, security-sensitive logic, or anything needing the whole repo. ` +
+      `Give the exact job, the relevant file paths (relative to the project folder; their contents are ` +
+      `sent with the job) and any context. The model cannot see anything else and cannot edit files: ` +
+      `it returns text. Always review its answer critically before using any of it; you stay responsible.`,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        model: { type: 'string', enum: models.map((m) => m.model), description: 'Which model to use.' },
+        job: { type: 'string', description: 'The exact job, with the expected output format.' },
+        files: { type: 'array', items: { type: 'string' }, maxItems: 20, description: 'Project-relative paths to include.' },
+        context: { type: 'string', description: 'Anything else the model needs: conventions, interfaces, constraints.' }
+      },
+      required: ['model', 'job'],
+      additionalProperties: false
+    }
+  }
+}
+
 function text(t: string, isError = false): Json {
   return { content: [{ type: 'text', text: t }], ...(isError ? { isError: true } : {}) }
 }
 
-function callTool(name: string, args: Json): Json {
+async function callTool(name: string, args: Json): Promise<Json> {
+  if (name === 'delegate_to_model') {
+    try {
+      const r = await bridge('POST', '/delegate', { taskId: TASK_ID, model: args.model, job: args.job, files: args.files, context: args.context }, 300000)
+      return text(`Answer from ${r.model} (on ${r.server}). Review it before using it:\n\n${r.text}`)
+    } catch (err) {
+      return text(`The helper model could not do this job: ${err instanceof Error ? err.message : err}. Do it yourself instead.`, true)
+    }
+  }
   if (name === 'request_decision') {
     const options = args.options as { label: string; tradeoff: string }[]
     if (!Array.isArray(options) || options.length < 2) return text('Give at least two options.', true)
@@ -107,7 +183,7 @@ function callTool(name: string, args: Json): Json {
   return text(`Unknown tool: ${name}`, true)
 }
 
-function handle(msg: Json): Json | undefined {
+async function handle(msg: Json): Promise<Json | undefined> {
   const { id, method, params } = msg as { id?: number | string; method: string; params?: Json }
   const isRequest = id !== undefined && id !== null
   let result: Json | undefined
@@ -125,10 +201,13 @@ function handle(msg: Json): Json | undefined {
         result = {}
         break
       case 'tools/list':
-        result = { tools: TOOLS }
+        {
+          const models = await availableModels()
+          result = { tools: models.length ? [...TOOLS, delegateTool(models)] : TOOLS }
+        }
         break
       case 'tools/call':
-        result = callTool(String(params?.name), (params?.arguments as Json) ?? {})
+        result = await callTool(String(params?.name), (params?.arguments as Json) ?? {})
         break
       default:
         if (!isRequest) return undefined // notifications such as notifications/initialized
@@ -150,10 +229,23 @@ rl.on('line', (line) => {
   } catch {
     return
   }
-  const reply = handle(msg)
-  if (reply) process.stdout.write(JSON.stringify(reply) + '\n')
+  pending++
+  handle(msg)
+    .then((reply) => {
+      if (reply) process.stdout.write(JSON.stringify(reply) + '\n')
+    })
+    .finally(() => {
+      pending--
+      if (closed && pending === 0) shutdown()
+    })
 })
-rl.on('close', () => {
+let pending = 0
+let closed = false
+const shutdown = () => {
   db.close()
   process.exit(0)
+}
+rl.on('close', () => {
+  closed = true
+  if (pending === 0) shutdown()
 })
