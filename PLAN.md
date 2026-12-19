@@ -1,0 +1,122 @@
+# Command Center — Plan (Mac, v1)
+
+A Mac app where you set goals, Claude Code agents do the work in parallel on your
+local repos, and you only make the business decisions.
+
+Design prototype: https://claude.ai/artifact/9X75aRVon4oVUjk7wCGvnP
+(Today = one decision in focus + briefing; Projects = expandable list; one "Ask Claude" bar.)
+
+## Key choices
+
+| Area | Choice | Why |
+|---|---|---|
+| App | Electron + React + TypeScript (Vite) | Reuses the prototype design; native Mac touches available |
+| Agent engine | **Claude Code CLI, run non-interactively** (`claude -p`) | Uses your claude.ai plan login. Same tools as Claude Code. Works on local Bitbucket clones. |
+| Storage | SQLite (local) | Projects, tasks, decisions, session IDs |
+| Isolation | One git worktree + branch per task | Parallel agents never touch the same files |
+| Engine layer | `engine/` module behind one interface | Swap later to Agent SDK + API key, or company access, without touching the UI |
+
+Confirmed on this Mac (2026-12-19): `claude -p ... --output-format stream-json --verbose`
+streams `system/init`, `assistant`, `rate_limit_event`, `result` (with `session_id`),
+and runs on the plan login (`apiKeySource: none`).
+
+## How an agent runs
+
+The app starts one `claude` process per task:
+
+```
+claude -p "<task>"
+  --output-format stream-json --verbose     # live events for the UI
+  --resume <session_id>                     # when continuing a task
+  --append-system-prompt-file rules.md      # what counts as a business decision
+  --mcp-config cc-mcp.json                  # our tools: request_decision, report_progress
+  --permission-mode acceptEdits             # edits inside the worktree are fine
+  (cwd = the task's worktree)
+```
+
+Do NOT use `--bare`: bare mode ignores the claude.ai login.
+Note: without `--bare`, a repo's own `.claude/settings.json` hooks and `.mcp.json` run.
+Fine for your own repos; be careful with repos you don't trust.
+
+## How a decision works (pause = end turn, resume later)
+
+1. The agent calls `request_decision {question, context, options[{label, tradeoff}], recommended, unblocks}`
+   on our local MCP server.
+2. The server saves it to SQLite and tells the agent: "Decision recorded. Stop here and summarize."
+   The agent ends its turn; the process exits. The task shows "Waiting on you".
+3. The card appears in Today, plus a Mac notification and the menu-bar count.
+4. You confirm. The app runs `claude -p "Decision: <choice>. Continue." --resume <session_id>`.
+
+Why this shape: nothing has to stay running while you think, it survives app restarts
+and laptop sleep, and a waiting agent uses none of your plan.
+
+`report_progress {status, percent, note}` keeps Projects current.
+
+## Safety for office repos
+
+- Allowed without asking: read, edit, build and test inside the task's worktree.
+- Denied by settings: `git push`, branch deletion, anything outside the worktree.
+- Shipping is a business decision: the agent asks via `request_decision`; on approval
+  **the app** runs the push (never to main).
+
+## Plan limits
+
+- Show `rate_limit_event` / usage-limit retry events as "Paused: plan limit, resets at …".
+- Setting: max agents at once (Pro: default 1, up to 2).
+
+## Data model
+
+- Project: id, name, color, repo path, goal
+- Task: id, project, title, status, session_id, worktree, branch
+- Decision: id, task, session_id, question, options, recommended, unblocks, status, choice, decided_at
+- Event: task, raw stream-json line (for the activity log and debugging)
+
+## Phases
+
+| Phase | Result | Estimate |
+|---|---|---|
+| 0. Setup | Node installed, Electron/Vite/React/TS project, SQLite, folder layout | ½ day |
+| 1. UI shell | Prototype screens with sample data; menu bar, notifications | 2–3 days |
+| 2. First real agent | Pick a repo, type a task → worktree + `claude -p` → live progress | 3–4 days |
+| 3. Decisions | MCP server with `request_decision` / `report_progress`; pause → card → resume | 3 days |
+| 4. Parallel + reliable | Several agents, concurrency cap, plan-limit display, keep-awake, restart recovery | 3 days |
+| 5. Polish | Daily briefing, push-on-approval, scheduled tasks, Bitbucket PR flow | ongoing |
+
+## Decided
+
+- Plan: **claude.ai Pro**. Default 1 agent at a time, setting allows 2. Pro limits are tight,
+  so the plan-limit display (Phase 4) matters; Max would allow more parallel agents.
+- Machines: built and tested on the **personal Mac** with any local repo. The office repos live
+  on the **office laptop**; the app gets installed there later, after checking Juspay's policy
+  on sending code to Claude.
+- Node.js 26.15.1 LTS installed in ~/.local/node (PATH set in ~/.zprofile).
+
+## Status (2026-12-19)
+
+- Phase 0 done: Electron 45 + electron-vite + React 19 + TypeScript, SQLite (schema v2).
+- Phase 1 done: Today (one decision in focus, confirm step, briefing, in motion, recently finished),
+  Projects (segmented progress, expandable tasks, activity log, Stop / Resume / Open folder),
+  New project (pick a folder), the "describe a task" bar, sample data, menu-bar count, dock badge,
+  notifications for new decisions.
+- Phase 2 + 3 done and tested end to end with a real agent: worktree per task, `claude -p` on the
+  plan login, `request_decision` / `report_progress` via a local MCP server (`src/main/mcp/server.ts`),
+  pause, answer, resume, finish. Main branch untouched; work committed on `cc/...` branch.
+- Phase 4 partly done: agents-at-once setting (default 1), queue, keep-awake while agents run,
+  plan-limit notes, recovery after quit. Not yet tested: Stop, Resume after quit, plan-limit pause.
+
+## How to run
+
+- `npm run dev` — run the app with live reload.
+- `CC_SNAPSHOT=<folder> npx electron .` — after `npm run build`: screenshots of each screen with sample data.
+- `CC_AUTOTEST_REPO=<repo> CC_AUTOTEST_PROMPT='…' npx electron .` — after `npm run build`: one real
+  agent task end to end, answering decisions with the recommended option (uses plan usage).
+
+## Not built yet
+
+- Push on approval (agents can't push; the app should push the branch after you approve).
+- A Claude-written daily briefing (today's briefing is computed from task states).
+- Packaging into a real Command Center.app in /Applications.
+
+## To verify later
+
+- Phase 3: exact `--mcp-config` format and how long-running MCP calls behave.

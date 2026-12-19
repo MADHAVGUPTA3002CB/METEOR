@@ -1,0 +1,344 @@
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, powerSaveBlocker, shell, Tray } from 'electron'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { basename, join } from 'node:path'
+import { toActivity } from './activity'
+import { openDatabase, tableCounts, type DB } from './db'
+import { checkClaude, ClaudeCliEngine, findClaude, loginShellPath } from './engine/claudeCli'
+import { Orchestrator } from './orchestrator'
+import { AGENT_RULES } from './rules'
+import { Store, type AppState } from './store'
+
+// Headless end-to-end test: CC_AUTOTEST_REPO=<folder> runs one real task, answers its
+// decisions with the recommended option, prints a summary and quits. Separate data folder.
+const AUTOTEST = process.env.CC_AUTOTEST_REPO
+if (AUTOTEST) app.setPath('userData', process.env.CC_AUTOTEST_DATA ?? join(app.getPath('temp'), 'cc-autotest'))
+// Visual check: CC_SNAPSHOT=<folder> loads sample data in a temporary data folder,
+// saves screenshots of each screen and quits.
+const SNAPSHOT = process.env.CC_SNAPSHOT
+if (SNAPSHOT) app.setPath('userData', join(SNAPSHOT, 'data'))
+
+interface Settings {
+  maxAgents: number
+}
+
+let db: DB
+let store: Store
+let orchestrator: Orchestrator | null = null
+let engineError: string | null = null
+let win: BrowserWindow | null = null
+let tray: Tray | null = null
+let keepAwakeId: number | null = null
+let settings: Settings = { maxAgents: 1 }
+const notified = new Set<string>()
+
+const userData = () => app.getPath('userData')
+const settingsFile = () => join(userData(), 'settings.json')
+
+function loadSettings(): void {
+  try {
+    settings = { ...settings, ...JSON.parse(readFileSync(settingsFile(), 'utf8')) }
+  } catch {
+    /* defaults */
+  }
+  settings.maxAgents = Math.min(4, Math.max(1, Math.round(settings.maxAgents)))
+}
+
+function saveSettings(): void {
+  writeFileSync(settingsFile(), JSON.stringify(settings, null, 2))
+}
+
+function showWindow(): void {
+  if (!win || win.isDestroyed()) createWindow()
+  else {
+    if (win.isMinimized()) win.restore()
+    win.show()
+    win.focus()
+  }
+}
+
+function createWindow(): void {
+  win = new BrowserWindow({
+    width: 1280,
+    height: 860,
+    minWidth: 900,
+    minHeight: 600,
+    title: 'Command Center',
+    titleBarStyle: 'hiddenInset',
+    backgroundColor: '#F7F6F3',
+    show: false,
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true
+    }
+  })
+  win.once('ready-to-show', () => win?.show())
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('https://')) shell.openExternal(url)
+    return { action: 'deny' }
+  })
+  if (process.env['ELECTRON_RENDERER_URL']) win.loadURL(process.env['ELECTRON_RENDERER_URL'])
+  else win.loadFile(join(__dirname, '../renderer/index.html'))
+}
+
+// Menu bar: a count of decisions waiting on you.
+function updateAttention(state: AppState): void {
+  const open = state.decisions.filter((d) => d.status === 'open')
+  const n = open.length
+  app.dock?.setBadge(n ? String(n) : '')
+  if (tray) {
+    tray.setTitle(n ? `◆ ${n}` : '◇')
+    tray.setToolTip(n ? `${n} decision${n > 1 ? 's' : ''} waiting` : 'Command Center')
+    tray.setContextMenu(
+      Menu.buildFromTemplate([
+        { label: n ? `${n} decision${n > 1 ? 's' : ''} waiting on you` : 'Nothing needs you', enabled: false },
+        { label: `${orchestrator?.runningCount ?? 0} agent(s) working`, enabled: false },
+        { type: 'separator' },
+        { label: 'Open Command Center', click: showWindow },
+        { type: 'separator' },
+        { label: 'Quit', role: 'quit' }
+      ])
+    )
+  }
+  for (const d of open) {
+    if (notified.has(d.id)) continue
+    notified.add(d.id)
+    if (d.id.startsWith('sample-') || AUTOTEST || !Notification.isSupported()) continue
+    const task = state.tasks.find((t) => t.id === d.taskId)
+    const n2 = new Notification({ title: 'A decision needs you', subtitle: task?.title, body: d.question })
+    n2.on('click', showWindow)
+    n2.show()
+  }
+}
+
+function setKeepAwake(running: number): void {
+  if (running > 0 && keepAwakeId === null) keepAwakeId = powerSaveBlocker.start('prevent-app-suspension')
+  if (running === 0 && keepAwakeId !== null) {
+    powerSaveBlocker.stop(keepAwakeId)
+    keepAwakeId = null
+  }
+}
+
+let pushTimer: NodeJS.Timeout | null = null
+function onStoreChange(): void {
+  if (pushTimer) return
+  pushTimer = setTimeout(() => {
+    pushTimer = null
+    const state = store.getState()
+    updateAttention(state)
+    if (win && !win.isDestroyed()) win.webContents.send('state:changed', state)
+    if (AUTOTEST) autotestTick(state)
+  }, 60)
+}
+
+async function initEngine(dbFile: string): Promise<void> {
+  const binary = await findClaude()
+  if (!binary) {
+    engineError = 'Claude Code was not found on this Mac.'
+    return
+  }
+  const rulesFile = join(userData(), 'agent-rules.md')
+  writeFileSync(rulesFile, AGENT_RULES)
+  const mcpScript = join(__dirname, 'cc-mcp.js')
+  const engine = new ClaudeCliEngine({
+    binary,
+    path: await loginShellPath(),
+    rulesFile,
+    mcpConfigFor: (taskId) =>
+      JSON.stringify({
+        mcpServers: {
+          cc: {
+            type: 'stdio',
+            command: process.execPath,
+            args: [mcpScript],
+            env: { ELECTRON_RUN_AS_NODE: '1', CC_DB: dbFile, CC_TASK_ID: taskId }
+          }
+        }
+      }),
+    allowedTools: [
+      'mcp__cc__request_decision',
+      'mcp__cc__report_progress',
+      'WebSearch',
+      'WebFetch',
+      'Bash(npm *)', 'Bash(npx *)', 'Bash(pnpm *)', 'Bash(yarn *)', 'Bash(node *)',
+      'Bash(python3 *)', 'Bash(pip *)', 'Bash(make *)',
+      'Bash(git add *)', 'Bash(git commit *)', 'Bash(git status *)', 'Bash(git diff *)', 'Bash(git log *)',
+      'Bash(git branch *)', 'Bash(git show *)',
+      'Bash(ls *)', 'Bash(mkdir *)', 'Bash(cat *)', 'Bash(grep *)', 'Bash(find *)'
+    ],
+    disallowedTools: [
+      'Bash(git push *)', 'Bash(git push)', 'Bash(git checkout main*)', 'Bash(git switch main*)',
+      'Bash(git reset --hard *)', 'Bash(rm -rf *)', 'Bash(sudo *)'
+    ]
+  })
+  orchestrator = new Orchestrator(store, engine, {
+    workRoot: join(userData(), 'work'),
+    maxAgents: () => settings.maxAgents,
+    onActivityChange: (running) => {
+      setKeepAwake(running)
+      onStoreChange()
+    }
+  })
+}
+
+function requireEngine(): Orchestrator {
+  if (!orchestrator) throw new Error(engineError ?? 'The agent engine is not ready yet.')
+  return orchestrator
+}
+
+function registerIpc(dbFile: string): void {
+  ipcMain.handle('system:status', async () => ({
+    app: { version: app.getVersion(), electron: process.versions.electron },
+    db: { file: dbFile, counts: tableCounts(db) },
+    engine: await checkClaude()
+  }))
+  ipcMain.handle('state:get', () => store.getState())
+  ipcMain.handle('settings:get', () => settings)
+  ipcMain.handle('settings:set', (_e, next: Partial<Settings>) => {
+    if (typeof next.maxAgents === 'number') settings.maxAgents = Math.min(4, Math.max(1, Math.round(next.maxAgents)))
+    saveSettings()
+    orchestrator?.pump()
+    return settings
+  })
+
+  ipcMain.handle('sample:load', () => store.loadSample())
+  ipcMain.handle('sample:clear', () => store.clearSample())
+
+  ipcMain.handle('project:pickFolder', async () => {
+    const r = await dialog.showOpenDialog(win!, {
+      title: 'Choose the project folder',
+      message: 'Pick a local repository (or any folder) for this project',
+      properties: ['openDirectory']
+    })
+    return r.canceled ? null : r.filePaths[0]
+  })
+  ipcMain.handle('project:create', (_e, input: { name?: string; repoPath: string | null; goal?: string }) => {
+    const name = input.name?.trim() || (input.repoPath ? basename(input.repoPath) : 'New project')
+    return store.createProject({ name, repoPath: input.repoPath, goal: input.goal?.trim() || null })
+  })
+
+  ipcMain.handle('task:create', (_e, input: { projectId: string; text: string }) => {
+    const text = input.text.trim()
+    if (!text) throw new Error('Describe the task first.')
+    const orch = requireEngine()
+    const title = text.length > 90 ? text.slice(0, 89) + '…' : text
+    const task = store.createTask({ projectId: input.projectId, title, prompt: text })
+    orch.startTask(task.id)
+    return task
+  })
+  ipcMain.handle('task:stop', (_e, taskId: string) => requireEngine().stopTask(taskId))
+  ipcMain.handle('task:resume', (_e, taskId: string) =>
+    requireEngine().resumeTask(taskId, 'Continue the task from where you left off.')
+  )
+  ipcMain.handle('task:activity', (_e, taskId: string) => toActivity(store.recentEvents(taskId, 400)))
+  ipcMain.handle('task:openFolder', (_e, taskId: string) => {
+    const t = store.getTask(taskId)
+    if (t?.worktree && existsSync(t.worktree)) shell.openPath(t.worktree)
+  })
+
+  ipcMain.handle('decision:decide', (_e, id: string, choice: number) => {
+    const d = store.decide(id, choice)
+    if (d.id.startsWith('sample-')) {
+      if (!store.openDecisionsFor(d.taskId).length) {
+        store.markDelivered([d.id])
+        store.updateTask(d.taskId, { status: 'running', note: 'Resumed after your decision' })
+      }
+    } else {
+      requireEngine().deliverAnswers(d.taskId)
+    }
+    return d
+  })
+}
+
+// ---- headless end-to-end test ----
+let autotestTaskId: string | null = null
+function autotestTick(state: AppState): void {
+  if (!autotestTaskId) return
+  for (const d of state.decisions.filter((x) => x.taskId === autotestTaskId && x.status === 'open')) {
+    console.log(`[autotest] decision: ${d.question} -> ${d.options[d.recommended ?? 0].label}`)
+    setTimeout(() => {
+      store.decide(d.id, d.recommended ?? 0)
+      orchestrator?.deliverAnswers(d.taskId)
+    }, 500)
+  }
+  const t = state.tasks.find((x) => x.id === autotestTaskId)
+  if (t && (t.status === 'done' || t.status === 'failed' || t.status === 'stopped')) {
+    const activity = toActivity(store.recentEvents(t.id, 400))
+    console.log('[autotest] activity:\n' + activity.map((a) => `  ${a.kind.padEnd(8)} ${a.text}`).join('\n'))
+    console.log('[autotest] RESULT ' + JSON.stringify({ status: t.status, note: t.note, percent: t.percent, branch: t.branch, worktree: t.worktree, decisions: state.decisions.filter((x) => x.taskId === t.id).map((x) => ({ q: x.question, choice: x.choice, delivered: x.delivered })) }))
+    autotestTaskId = null
+    setTimeout(() => app.quit(), 300)
+  }
+}
+
+function startAutotest(): void {
+  const orch = requireEngine()
+  const project = store.createProject({ name: 'Autotest', repoPath: AUTOTEST!, goal: null })
+  const task = store.createTask({
+    projectId: project.id,
+    title: 'Autotest task',
+    prompt: process.env.CC_AUTOTEST_PROMPT ?? 'Add a one-line README.md describing this repo, then commit it.'
+  })
+  autotestTaskId = task.id
+  console.log(`[autotest] started task ${task.id} in ${AUTOTEST}`)
+  orch.startTask(task.id)
+  setTimeout(() => {
+    console.log('[autotest] TIMEOUT')
+    orchestrator?.stopAll()
+    setTimeout(() => app.quit(), 3000)
+  }, Number(process.env.CC_AUTOTEST_TIMEOUT_MS ?? 600000))
+}
+
+async function takeSnapshots(): Promise<void> {
+  store.loadSample()
+  createWindow()
+  const w = win!
+  await new Promise<void>((r) => w.webContents.once('did-finish-load', () => r()))
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+  const shot = async (name: string) => {
+    await wait(900)
+    const img = await w.webContents.capturePage()
+    writeFileSync(join(SNAPSHOT!, `${name}.png`), img.toPNG())
+  }
+  await shot('1-today')
+  await w.webContents.executeJavaScript("document.querySelectorAll('.option')[0]?.click()")
+  await shot('2-today-picked')
+  await w.webContents.executeJavaScript("document.querySelectorAll('.seg button')[1].click()")
+  await shot('3-projects')
+  await w.webContents.executeJavaScript("document.querySelector('.proj-head')?.click()")
+  await shot('4-projects-open')
+  w.setSize(560, 900)
+  await w.webContents.executeJavaScript("document.querySelectorAll('.seg button')[0].click()")
+  await shot('5-narrow')
+  app.quit()
+}
+
+app.whenReady().then(async () => {
+  mkdirSync(userData(), { recursive: true })
+  loadSettings()
+  const dbFile = join(userData(), 'command-center.db')
+  db = openDatabase(dbFile)
+  store = new Store(db)
+  store.recoverInterrupted()
+  store.onChange(onStoreChange)
+  await initEngine(dbFile)
+  registerIpc(dbFile)
+
+  if (AUTOTEST) return startAutotest()
+  if (SNAPSHOT) return takeSnapshots()
+
+  tray = new Tray(nativeImage.createEmpty())
+  tray.on('click', () => tray?.popUpContextMenu())
+  updateAttention(store.getState())
+  createWindow()
+  app.on('activate', showWindow)
+})
+
+app.on('window-all-closed', () => {
+  // Stay in the menu bar on macOS so agents keep running.
+  if (process.platform !== 'darwin') app.quit()
+})
+
+app.on('before-quit', () => orchestrator?.stopAll())
+app.on('will-quit', () => db?.close())

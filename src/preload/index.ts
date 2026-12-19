@@ -1,0 +1,42 @@
+import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
+import type { ActivityItem } from '../main/activity'
+import type { AppState, Decision, Project, Task } from '../main/store'
+
+export type { ActivityItem, AppState, Decision, Project, Task }
+
+export interface SystemStatus {
+  app: { version: string; electron: string }
+  db: { file: string; counts: Record<string, number> }
+  engine: { ok: boolean; binary?: string; version?: string; error?: string }
+}
+
+export interface Settings {
+  maxAgents: number
+}
+
+const api = {
+  status: (): Promise<SystemStatus> => ipcRenderer.invoke('system:status'),
+  getState: (): Promise<AppState> => ipcRenderer.invoke('state:get'),
+  onState: (cb: (s: AppState) => void): (() => void) => {
+    const fn = (_e: IpcRendererEvent, s: AppState) => cb(s)
+    ipcRenderer.on('state:changed', fn)
+    return () => ipcRenderer.removeListener('state:changed', fn)
+  },
+  getSettings: (): Promise<Settings> => ipcRenderer.invoke('settings:get'),
+  setSettings: (s: Partial<Settings>): Promise<Settings> => ipcRenderer.invoke('settings:set', s),
+  loadSample: (): Promise<void> => ipcRenderer.invoke('sample:load'),
+  clearSample: (): Promise<void> => ipcRenderer.invoke('sample:clear'),
+  pickFolder: (): Promise<string | null> => ipcRenderer.invoke('project:pickFolder'),
+  createProject: (input: { name?: string; repoPath: string | null; goal?: string }): Promise<Project> =>
+    ipcRenderer.invoke('project:create', input),
+  createTask: (input: { projectId: string; text: string }): Promise<Task> => ipcRenderer.invoke('task:create', input),
+  stopTask: (id: string): Promise<void> => ipcRenderer.invoke('task:stop', id),
+  resumeTask: (id: string): Promise<void> => ipcRenderer.invoke('task:resume', id),
+  activity: (id: string): Promise<ActivityItem[]> => ipcRenderer.invoke('task:activity', id),
+  openFolder: (id: string): Promise<void> => ipcRenderer.invoke('task:openFolder', id),
+  decide: (id: string, choice: number): Promise<Decision> => ipcRenderer.invoke('decision:decide', id, choice)
+}
+
+contextBridge.exposeInMainWorld('cc', api)
+
+export type CommandCenterApi = typeof api
