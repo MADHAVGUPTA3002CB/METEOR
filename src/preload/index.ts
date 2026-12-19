@@ -1,8 +1,12 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import type { ActivityItem } from '../main/activity'
-import type { AppState, CheckResult, Decision, Handover, Project, ReviewResult, Risk, Task, TaskPlan } from '../main/store'
+import type { AppState, CheckResult, Decision, Handover, Project, ReviewResult, Risk, Shipped, Task, TaskPlan } from '../main/store'
+import type { ShipPreview, ShipResult } from '../main/ship'
+import type { Extension } from '../main/extensions'
 
-export type { ActivityItem, AppState, CheckResult, Decision, Handover, Project, ReviewResult, Risk, Task, TaskPlan }
+export type { ActivityItem, AppState, CheckResult, Decision, Handover, Project, ReviewResult, Risk, Shipped, ShipPreview, ShipResult, Task, TaskPlan }
+
+export type ExtensionInfo = Extension & { installed: boolean; onForAll: boolean; missing: boolean }
 
 export interface SystemStatus {
   app: { version: string; electron: string }
@@ -13,6 +17,7 @@ export interface SystemStatus {
 export interface Settings {
   connection: 'claude-login' | 'api-key'
   planApproval: 'risky' | 'all'
+  extensions: string[]
 }
 
 export interface Account {
@@ -90,6 +95,16 @@ const api = {
   openFolder: (id: string): Promise<void> => ipcRenderer.invoke('task:openFolder', id),
   decide: (id: string, choice: number, note?: string): Promise<Decision> => ipcRenderer.invoke('decision:decide', id, choice, note),
   diff: (taskId: string): Promise<TaskDiff | null> => ipcRenderer.invoke('task:diff', taskId),
+  shipPreview: (taskId: string): Promise<ShipPreview> => ipcRenderer.invoke('task:shipPreview', taskId),
+  ship: (taskId: string): Promise<ShipResult> => ipcRenderer.invoke('task:ship', taskId),
+  keepLocal: (taskId: string): Promise<void> => ipcRenderer.invoke('task:keepLocal', taskId),
+  openPr: (taskId: string): Promise<void> => ipcRenderer.invoke('task:openPr', taskId),
+  listHosts: (): Promise<{ host: string; username?: string }[]> => ipcRenderer.invoke('hosts:list'),
+  setHost: (t: { host: string; username?: string; token: string }): Promise<void> => ipcRenderer.invoke('hosts:set', t),
+  removeHost: (host: string): Promise<void> => ipcRenderer.invoke('hosts:remove', host),
+  listExtensions: (): Promise<ExtensionInfo[]> => ipcRenderer.invoke('extensions:list'),
+  setExtensionAll: (id: string, on: boolean): Promise<void> => ipcRenderer.invoke('extensions:setAll', id, on),
+  setExtensionProject: (projectId: string, id: string, on: boolean): Promise<void> => ipcRenderer.invoke('extensions:setProject', projectId, id, on),
   account: (): Promise<Account> => ipcRenderer.invoke('account:status'),
   signIn: (): Promise<void> => ipcRenderer.invoke('account:signIn'),
   setApiKey: (key: string): Promise<void> => ipcRenderer.invoke('apiKey:set', key),

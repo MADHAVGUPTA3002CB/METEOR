@@ -52,7 +52,7 @@ export default function App() {
 
   useEffect(() => {
     if (!toast) return
-    const t = setTimeout(() => setToast(null), 3400)
+    const t = setTimeout(() => setToast(null), Math.max(3400, toast.length * 55))
     return () => clearTimeout(t)
   }, [toast])
 
@@ -86,6 +86,7 @@ export default function App() {
 
   const needsSignIn = account && account.connection === 'claude-login' && !account.loggedIn
   const open = state.decisions.filter((d) => d.status === 'open')
+  const inboxCount = open.length + state.tasks.filter((t) => routineOf(t, state.decisions).ready).length
   const active = state.tasks.filter((t) => routineOf(t, state.decisions).running || routineOf(t, state.decisions).needsYou)
   const running = state.tasks.filter((t) => t.status === 'running' && !open.some((d) => d.taskId === t.id)).length
   const queued = state.tasks.filter((t) => t.status === 'queued').length
@@ -123,7 +124,7 @@ export default function App() {
         <div className="side-group">
           <button className={`nav ${view.name === 'inbox' ? 'on' : ''}`} aria-current={view.name === 'inbox' ? 'page' : undefined} onClick={() => setView({ name: 'inbox' })}>
             <span className="ico"><Icon.inbox /></span><span className="grow">Inbox</span>
-            {open.length > 0 && <span className="count amber">{open.length}</span>}
+            {inboxCount > 0 && <span className="count amber">{inboxCount}</span>}
           </button>
           <button className={`nav ${view.name === 'active' ? 'on' : ''}`} aria-current={view.name === 'active' ? 'page' : undefined} onClick={() => setView({ name: 'active' })}>
             <span className="ico"><Icon.pulse /></span><span className="grow">Active work</span>
@@ -165,11 +166,11 @@ export default function App() {
 
       <main className="content">
         <div className="content-drag" />
-        {view.name === 'inbox' && <Inbox state={state} focus={view.focus ?? null} onOpenTask={openTask} onNewTask={() => newTask()} banner={banner} />}
+        {view.name === 'inbox' && <Inbox state={state} focus={view.focus ?? null} onOpenTask={openTask} onNewTask={() => newTask()} banner={banner} onToast={setToast} />}
         {view.name === 'active' && <ActiveWork state={state} onOpenTask={openTask} />}
         {view.name === 'project' && <ProjectPage state={state} projectId={view.id} onOpenTask={openTask} onNewTask={(id) => newTask(id)} />}
         {view.name === 'task' && (
-          <TaskPage state={state} taskId={view.id} onOpenProject={openProject} onAnswer={(focus) => setView({ name: 'inbox', focus })} />
+          <TaskPage state={state} taskId={view.id} onOpenProject={openProject} onAnswer={(focus) => setView({ name: 'inbox', focus })} onToast={setToast} />
         )}
         {view.name === 'settings' && (
           <Settings

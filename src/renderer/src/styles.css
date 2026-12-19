@@ -247,3 +247,10 @@ textarea.field { padding: 10px 12px; resize: vertical; width: 100%; line-height:
   .trow .where { flex-basis: 110px; }
   .trow .when { display: none; }
 }
+
+/* Extensions */
+.ext-row { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 14px 20px; border-top: 1px solid var(--line); }
+.ext-row:first-child { border-top: 0; }
+.ext-row .detail { margin-top: 2px; }
+.ext-notes { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.ext-notes .chip { white-space: normal; }

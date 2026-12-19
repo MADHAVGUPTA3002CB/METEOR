@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Account, AppState, Settings as SettingsT, SystemStatus } from '../../preload'
 import { cleanError } from './lib'
+import Extensions from './Extensions'
 import ModelsCard from './ModelsCard'
 
-export type SettingsSection = 'account' | 'models' | 'agents' | 'data'
-const SECTIONS: [SettingsSection, string][] = [['account', 'Account'], ['models', 'Your AI models'], ['agents', 'How agents work'], ['data', 'Data']]
+export type SettingsSection = 'account' | 'models' | 'ext' | 'shipping' | 'agents' | 'data'
+const SECTIONS: [SettingsSection, string][] = [['account', 'Account'], ['models', 'Your AI models'], ['ext', 'Extensions'], ['shipping', 'Shipping'], ['agents', 'How agents work'], ['data', 'Data']]
 
 export default function Settings({ state, status, section, onSection, onAccountChanged, onReplaySetup }: {
   state: AppState
@@ -63,10 +64,12 @@ export default function Settings({ state, status, section, onSection, onAccountC
               <ul className="muted" style={{ margin: 0, paddingLeft: 20, display: 'grid', gap: 4 }}>
                 <li>Command Center runs your project's type checks, lint and tests itself after every task, and sends failures back once.</li>
                 <li>A second engineer reviews medium and high-risk changes, and anything touching payments, databases or security.</li>
-                <li>Agents work on their own branches. They never push or touch your main branch.</li>
+                <li>Agents work on their own branches. They never push or touch your main branch; only your Ship it button pushes, and nothing is merged for you.</li>
               </ul>
             </>
           )}
+          {section === 'ext' && <Extensions />}
+          {section === 'shipping' && <ShippingSection />}
           {section === 'data' && <DataSection state={state} status={status} onReplaySetup={onReplaySetup} />}
         </div>
       </div>
@@ -224,6 +227,74 @@ function DataSection({ state, status, onReplaySetup }: { state: AppState; status
           Command Center {status.app.version} · {status.engine.ok ? `Claude Code ${status.engine.version}` : 'Claude Code not found'}
         </p>
       )}
+    </>
+  )
+}
+
+const HOST_HELP: Record<string, { label: string; user?: string; where: string }> = {
+  'bitbucket.org': { label: 'Bitbucket Cloud', user: 'Your Atlassian account email', where: 'Bitbucket → Personal settings → API tokens. Give it the scope to read and write pull requests.' },
+  'github.com': { label: 'GitHub', where: 'Not needed: if the GitHub CLI (gh) is signed in, Command Center uses it.' }
+}
+
+function ShippingSection() {
+  const [hosts, setHosts] = useState<{ host: string; username?: string }[]>([])
+  const [host, setHost] = useState('bitbucket.org')
+  const [username, setUsername] = useState('')
+  const [token, setToken] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  const load = () => window.cc.listHosts().then(setHosts)
+  useEffect(() => { load() }, [])
+  const help = HOST_HELP[host.trim().toLowerCase()]
+  const save = async () => {
+    setError(null)
+    try {
+      await window.cc.setHost({ host, username, token })
+      setToken('')
+      setUsername('')
+      load()
+    } catch (e) {
+      setError(cleanError(e))
+    }
+  }
+  return (
+    <>
+      <h2 className="h2">Shipping</h2>
+      <p className="muted" style={{ margin: 0 }}>
+        When you ship a finished task, Command Center pushes its branch with your own git login and opens a pull request with
+        the description the agent wrote. With a token for your git host, the pull request is created directly. Without one,
+        the host's new pull request page opens with the description on your clipboard. Nothing is ever merged for you.
+      </p>
+      <div className="card">
+        {hosts.length === 0 && <p className="small muted" style={{ margin: 0 }}>No tokens saved yet.</p>}
+        {hosts.map((h) => (
+          <div key={h.host} className="row" style={{ alignItems: 'center' }}>
+            <div><div className="label">{h.host}</div>{h.username && <div className="detail">{h.username}</div>}</div>
+            <button className="link" onClick={async () => { await window.cc.removeHost(h.host); load() }}>Remove</button>
+          </div>
+        ))}
+      </div>
+      <div className="form card">
+        <label>
+          Git host
+          <input value={host} onChange={(e) => setHost(e.target.value)} placeholder="bitbucket.org, or your company's Bitbucket, e.g. git.company.com" />
+        </label>
+        {(help?.user || host.trim().toLowerCase() === 'bitbucket.org') && (
+          <label>
+            {help?.user ?? 'Username'}
+            <input value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="off" />
+          </label>
+        )}
+        <label>
+          Token
+          <input type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off" />
+        </label>
+        <p className="small muted" style={{ margin: 0 }}>
+          {help?.where ?? 'Bitbucket Server or Data Center: Profile → Manage account → HTTP access tokens, with write access to the repository. GitLab: a personal access token with the api scope.'}
+          {' '}The token is encrypted on this Mac and only sent to that host.
+        </p>
+        {error && <p className="err">{error}</p>}
+        <div><button className="btn pri" onClick={save} disabled={!host.trim() || !token.trim()}>Save token</button></div>
+      </div>
     </>
   )
 }

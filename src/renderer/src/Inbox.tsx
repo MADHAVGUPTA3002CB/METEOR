@@ -3,14 +3,16 @@ import type { AppState } from '../../preload'
 import { Icon, Segs } from './Bits'
 import { ago, byRecent, cleanError, countWord, greeting, projectOf, routineOf } from './lib'
 import PlanCard from './PlanCard'
+import ShipPanel from './Ship'
 
 // Everything that needs you, one card at a time, with a briefing of what's moving.
-export default function Inbox({ state, focus, onOpenTask, onNewTask, banner }: {
+export default function Inbox({ state, focus, onOpenTask, onNewTask, banner, onToast }: {
   state: AppState
   focus: string | null
   onOpenTask: (id: string) => void
   onNewTask: () => void
   banner: React.ReactNode
+  onToast: (message: string) => void
 }) {
   const open = state.decisions.filter((d) => d.status === 'open')
   const [focusId, setFocusId] = useState<string | null>(focus)
@@ -21,16 +23,21 @@ export default function Inbox({ state, focus, onOpenTask, onNewTask, banner }: {
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => { if (focus) setFocusId(focus) }, [focus])
-  const cur = open.find((d) => d.id === focusId) ?? open[0] ?? null
-  const idx = cur ? open.indexOf(cur) : -1
-  const go = (i: number) => { setFocusId(open[i]?.id ?? null); setNoteOpen(false); setError(null) }
+  // Decisions first, then finished work waiting to be shipped.
+  const shipTasks = state.tasks.filter((t) => routineOf(t, state.decisions).ready).sort(byRecent)
+  const items = [...open.map((d) => ({ key: d.id, d, ship: undefined })), ...shipTasks.map((t) => ({ key: `ship-${t.id}`, d: undefined, ship: t }))]
+  const item = items.find((i) => i.key === focusId) ?? items[0] ?? null
+  const cur = item?.d ?? null
+  const shipTask = item?.ship
+  const idx = item ? items.indexOf(item) : -1
+  const go = (i: number) => { setFocusId(items[i]?.key ?? null); setNoteOpen(false); setError(null) }
   const afterDecide = () => {
-    const rest = open.filter((d) => d.id !== cur?.id)
-    setFocusId(rest[Math.min(idx, rest.length - 1)]?.id ?? null)
+    const rest = items.filter((i) => i.key !== item?.key)
+    setFocusId(rest[Math.min(idx, rest.length - 1)]?.key ?? null)
     setNoteOpen(false)
   }
 
-  const task = cur ? state.tasks.find((t) => t.id === cur.taskId) : undefined
+  const task = cur ? state.tasks.find((t) => t.id === cur.taskId) : shipTask
   const project = task ? projectOf(state.projects, task) : undefined
   const pick = cur ? picks[cur.id] : undefined
 
@@ -57,7 +64,7 @@ export default function Inbox({ state, focus, onOpenTask, onNewTask, banner }: {
     { title: 'Finished recently', items: ready, empty: 'Nothing finished yet.' }
   ].filter((b) => b.items.length || b.empty)
 
-  const n = open.length
+  const n = items.length
   return (
     <div className="page">
       {banner}
@@ -71,18 +78,31 @@ export default function Inbox({ state, focus, onOpenTask, onNewTask, banner }: {
 
       <div className="split">
         <section className="wide" aria-label="Needs you">
-          {cur ? (
+          {item ? (
             <article className="focus">
               <div className="focus-head">
-                <span className="kicker">{cur.kind === 'plan' ? 'Plan' : 'Decision'} · {idx + 1} of {n}</span>
+                <span className="kicker">{shipTask ? 'Ready to ship' : cur?.kind === 'plan' ? 'Plan' : 'Decision'} · {idx + 1} of {n}</span>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><span className="pdot" style={{ background: project?.color }} />{project?.name}</span>
-                <span>{ago(cur.createdAt)}</span>
+                <span>{ago(cur ? cur.createdAt : shipTask!.updatedAt)}</span>
                 <span style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
                   <button className="btn icon" onClick={() => go(idx - 1)} disabled={idx <= 0} aria-label="Previous"><Icon.left /></button>
                   <button className="btn icon" onClick={() => go(idx + 1)} disabled={idx >= n - 1} aria-label="Next"><Icon.right /></button>
                 </span>
               </div>
-              {cur.kind === 'plan' ? (
+              {shipTask ? (
+                <>
+                  <div>
+                    <h2 className="question">Ship “{shipTask.title}”?</h2>
+                    {shipTask.handover?.summary && <p className="context">{shipTask.handover.summary}</p>}
+                  </div>
+                  <ShipPanel
+                    key={shipTask.id}
+                    task={shipTask}
+                    onShipped={(m) => { onToast(m); afterDecide() }}
+                    extra={<button className="btn" onClick={() => onOpenTask(shipTask.id)}>See the handover</button>}
+                  />
+                </>
+              ) : !cur ? null : cur.kind === 'plan' ? (
                 <PlanCard key={cur.id} decision={cur} task={task} onDone={afterDecide} />
               ) : (
                 <>

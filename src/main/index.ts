@@ -1,7 +1,9 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerSaveBlocker, shell, Tray } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerSaveBlocker, shell, Tray } from 'electron'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { accountStatus, ApiKeyStore, openSignIn } from './account'
+import { CATALOG, Extensions } from './extensions'
+import { HostTokens, previewShip, ship } from './ship'
 import { bridgeSocketPath, startBridge, type Bridge } from './bridge'
 import { ContextManager } from './context/manager'
 import { changedLines, readDiff, reviewPrompt, REVIEWER_RULES, runChecks } from './routine'
@@ -31,6 +33,8 @@ interface Settings {
   connection: Connection
   // 'risky': small, low-risk plans go ahead on their own. 'all': every plan waits for you.
   planApproval: 'risky' | 'all'
+  // Extensions (official plugin ids) on for every project. Per-project ones live on the project.
+  extensions: string[]
 }
 
 // How many agents run at once is decided by the plan, not by a setting:
@@ -58,7 +62,10 @@ let engineError: string | null = null
 let win: BrowserWindow | null = null
 let tray: Tray | null = null
 let keepAwakeId: number | null = null
-let settings: Settings = { connection: 'claude-login', planApproval: 'risky' }
+let settings: Settings = { connection: 'claude-login', planApproval: 'risky', extensions: [] }
+let extensions: Extensions | null = null
+let hostTokens: HostTokens
+let shellPathCache = process.env.PATH ?? ''
 let claudeBinary: string | undefined
 let apiKeys: ApiKeyStore
 let models: Models
@@ -77,6 +84,7 @@ function loadSettings(): void {
   }
   if (settings.connection !== 'api-key') settings.connection = 'claude-login'
   if (settings.planApproval !== 'all') settings.planApproval = 'risky'
+  if (!Array.isArray(settings.extensions)) settings.extensions = []
 }
 
 function saveSettings(): void {
@@ -199,9 +207,16 @@ async function initEngine(dbFile: string): Promise<void> {
     'Bash(git reset --hard *)', 'Bash(rm -rf *)', 'Bash(sudo *)'
   ]
   const shellPath = await loginShellPath()
+  shellPathCache = shellPath
+  extensions = new Extensions(binary, shellPath)
   const engine = new ClaudeCliEngine({
     binary,
     path: shellPath,
+    settingsFor: (engineId) => {
+      const t = store.getTask(realTaskId(engineId))
+      const p = t ? store.getProject(t.projectId) : undefined
+      return extensions!.settingsJson([...settings.extensions, ...(p?.extensions ?? [])])
+    },
     promptFileFor: (engineId) => {
       if (engineId !== realTaskId(engineId)) {
         const f = context.promptFileFor(engineId.replace('::', '-'))
@@ -330,6 +345,74 @@ function registerIpc(dbFile: string): void {
       settings.connection = 'claude-login'
       saveSettings()
     }
+  })
+
+  // ---- Phase 8: shipping (only ever started by the person) ----
+  const shipInput = (taskId: string) => {
+    const t = store.getTask(taskId)
+    if (!t) throw new Error('That task no longer exists.')
+    const p = store.getProject(t.projectId)
+    if (!t.worktree || !t.branch || !p?.repoPath) throw new Error('This task has no branch to ship.')
+    return { t, input: { worktree: t.worktree, branch: t.branch, repoPath: p.repoPath, path: shellPathCache } }
+  }
+  ipcMain.handle('task:shipPreview', async (_e, taskId: string) => {
+    try {
+      return await previewShip(shipInput(taskId).input, hostTokens)
+    } catch (e) {
+      return { ok: false, reason: e instanceof Error ? e.message : String(e) }
+    }
+  })
+  ipcMain.handle('task:ship', async (_e, taskId: string) => {
+    const { t, input } = shipInput(taskId)
+    if (t.status !== 'done') throw new Error('Only finished tasks can be shipped.')
+    const title = t.handover?.prTitle || t.title
+    const body = t.handover?.prDescription || t.handover?.summary || t.title
+    const r = await ship(input, { title, body }, hostTokens)
+    if (!r.prUrl && r.openUrl) clipboard.writeText(body)
+    if (r.openUrl && !AUTOTEST && !SNAPSHOT) shell.openExternal(r.openUrl)
+    store.updateTask(taskId, {
+      shipped: { state: 'shipped', at: new Date().toISOString(), branch: t.branch!, target: r.target, provider: r.provider, prUrl: r.prUrl, openedInBrowser: !r.prUrl && !!r.openUrl },
+      note: r.prUrl ? `Shipped: pull request open into ${r.target}` : `Shipped: ${t.branch} pushed`
+    })
+    store.logEvent(taskId, JSON.stringify({ type: 'cc_marker', text: r.message }))
+    return r
+  })
+  ipcMain.handle('task:keepLocal', (_e, taskId: string) => {
+    store.updateTask(taskId, { shipped: { state: 'kept', at: new Date().toISOString() } })
+  })
+  ipcMain.handle('task:openPr', (_e, taskId: string) => {
+    const url = store.getTask(taskId)?.shipped?.prUrl
+    if (url && /^https?:\/\//.test(url)) shell.openExternal(url)
+  })
+  ipcMain.handle('hosts:list', () => hostTokens.list())
+  ipcMain.handle('hosts:set', (_e, t: { host: string; username?: string; token: string }) => hostTokens.set(t))
+  ipcMain.handle('hosts:remove', (_e, host: string) => hostTokens.remove(host))
+
+  // ---- Phase 9: extensions ----
+  ipcMain.handle('extensions:list', async () => {
+    const installed = extensions ? await extensions.refresh() : new Map<string, boolean>()
+    return Promise.all(CATALOG.map(async (e) => ({
+      ...e,
+      installed: installed.has(e.id),
+      onForAll: settings.extensions.includes(e.id),
+      missing: e.needs && extensions ? !(await extensions.hasCommand(e.needs.command)) : false
+    })))
+  })
+  const turnOn = async (id: string) => {
+    if (!CATALOG.some((e) => e.id === id)) throw new Error('Unknown extension.')
+    if (!extensions) throw new Error('Claude Code is not available.')
+    await extensions.ensureInstalled(id)
+  }
+  ipcMain.handle('extensions:setAll', async (_e, id: string, on: boolean) => {
+    if (on) await turnOn(id)
+    settings.extensions = on ? [...new Set([...settings.extensions, id])] : settings.extensions.filter((x) => x !== id)
+    saveSettings()
+  })
+  ipcMain.handle('extensions:setProject', async (_e, projectId: string, id: string, on: boolean) => {
+    const p = store.getProject(projectId)
+    if (!p) throw new Error('That project no longer exists.')
+    if (on) await turnOn(id)
+    store.setProjectExtensions(projectId, on ? [...p.extensions, id] : p.extensions.filter((x) => x !== id))
   })
 
   ipcMain.handle('models:list', () => models.list())
@@ -530,6 +613,31 @@ async function takeSnapshots(): Promise<void> {
   await shot('10-settings')
   await click('.settings .nav', 'How agents work')
   await shot('11-settings-agents')
+  await click('.settings .nav', 'Extensions')
+  await wait(4000)
+  await shot('15-settings-extensions')
+  await click('.settings .nav', 'Shipping')
+  await shot('16-settings-shipping')
+  // Phase 8: a ship card in the Inbox, and the ship sheet on a task page.
+  await click('.nav', 'Inbox')
+  await wait(500)
+  for (let i = 0; i < 8; i++) {
+    const kicker = String(await js("document.querySelector('.focus .kicker')?.textContent ?? ''"))
+    if (kicker.startsWith('Ready to ship') || !kicker) break
+    await js("[...document.querySelectorAll('.focus button')].find(b => b.textContent.includes('Next') || b.getAttribute('aria-label') === 'Next')?.click()")
+    await wait(300)
+  }
+  await wait(2500)
+  await shot('17-inbox-ship')
+  await click('.focus button', 'See the handover')
+  await click('.actions button', 'Ship it')
+  await wait(2500)
+  await shot('18-task-ship')
+  await js("document.querySelector('.side .nav .pdot')?.closest('button')?.click()")
+  await click('.sec-head', 'Extensions for this project')
+  await wait(4000)
+  await js("document.querySelector('.content')?.scrollTo(0, 99999); document.querySelector('.page')?.parentElement?.scrollTo(0, 99999)")
+  await shot('19-project-extensions')
   nativeTheme.themeSource = nativeTheme.shouldUseDarkColors ? 'light' : 'dark'
   await click('.nav', 'Inbox')
   await shot('12-other-theme-inbox')
@@ -547,6 +655,7 @@ app.whenReady().then(async () => {
   mkdirSync(userData(), { recursive: true })
   loadSettings()
   apiKeys = new ApiKeyStore(join(userData(), 'api-key.bin'))
+  hostTokens = new HostTokens(join(userData(), 'git-hosts.bin'))
   const dbFile = join(userData(), 'command-center.db')
   db = openDatabase(dbFile)
   store = new Store(db)

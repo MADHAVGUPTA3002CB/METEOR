@@ -1,5 +1,7 @@
+import { useState } from 'react'
 import type { AppState } from '../../preload'
 import { TaskRow } from './Bits'
+import Extensions from './Extensions'
 import RepoContext from './RepoContext'
 import { byRecent, routineOf } from './lib'
 
@@ -10,6 +12,7 @@ export default function ProjectPage({ state, projectId, onOpenTask, onNewTask }:
   onOpenTask: (id: string) => void
   onNewTask: (projectId: string) => void
 }) {
+  const [extOpen, setExtOpen] = useState(false)
   const p = state.projects.find((x) => x.id === projectId)
   if (!p) return <div className="page"><p className="muted">This project no longer exists.</p></div>
   const tasks = state.tasks.filter((t) => t.projectId === p.id).sort(byRecent)
@@ -48,6 +51,15 @@ export default function ProjectPage({ state, projectId, onOpenTask, onNewTask }:
         </section>
       ))}
       {tasks.length === 0 && <p className="muted" style={{ marginTop: 30 }}>No tasks yet. Describe one and an agent starts on it.</p>}
+      {!p.isSample && (
+        <section style={{ marginTop: 34 }}>
+          <button className="sec-head" style={{ padding: '8px 0', background: 'transparent' }} onClick={() => setExtOpen(!extOpen)} aria-expanded={extOpen}>
+            <span className="eyebrow">Extensions for this project</span>
+            <span className="small muted" style={{ marginLeft: 'auto' }}>{p.extensions.length ? `${p.extensions.length} on` : 'None on'} · {extOpen ? 'Hide' : 'Show'}</span>
+          </button>
+          {extOpen && <div style={{ display: 'grid', gap: 16, marginTop: 12 }}><Extensions project={p} /></div>}
+        </section>
+      )}
     </div>
   )
 }

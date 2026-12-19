@@ -86,6 +86,14 @@ export function openDatabase(file: string): DB {
     `)
     db.pragma('user_version = 3')
   }
+  if (current < 4) {
+    // Phase 8 and 9: shipping and per-project extensions.
+    db.exec(`
+      ALTER TABLE tasks ADD COLUMN shipped TEXT;                                  -- JSON: pushed branch, pull request, or kept local
+      ALTER TABLE projects ADD COLUMN extensions TEXT;                            -- JSON: plugin ids on for this project
+    `)
+    db.pragma('user_version = 4')
+  }
   db.pragma('busy_timeout = 5000')
   return db
 }

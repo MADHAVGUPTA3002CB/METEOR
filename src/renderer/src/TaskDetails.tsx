@@ -2,21 +2,24 @@ import { useEffect, useState } from 'react'
 import type { ActivityItem, AppState, Task, TaskDiff } from '../../preload'
 import { Icon, RiskBadge } from './Bits'
 import { ago, projectOf, routineOf } from './lib'
+import ShipPanel from './Ship'
 
 type Tab = 'handover' | 'changes' | 'activity'
 
 // A task's own page: the routine at the top, then the handover, the changes and the live activity.
-export default function TaskPage({ state, taskId, onOpenProject, onAnswer }: {
+export default function TaskPage({ state, taskId, onOpenProject, onAnswer, onToast }: {
   state: AppState
   taskId: string
   onOpenProject: (id: string) => void
   onAnswer: (decisionId: string) => void
+  onToast: (message: string) => void
 }) {
   const task = state.tasks.find((t) => t.id === taskId)
   const [tab, setTab] = useState<Tab>('handover')
   const [askOpen, setAskOpen] = useState(false)
+  const [shipOpen, setShipOpen] = useState(false)
   const [note, setNote] = useState('')
-  useEffect(() => { setAskOpen(false); setNote('') }, [taskId])
+  useEffect(() => { setAskOpen(false); setShipOpen(false); setNote('') }, [taskId])
   if (!task) return <div className="page"><p className="muted">This task no longer exists.</p></div>
 
   const p = projectOf(state.projects, task)
@@ -49,12 +52,21 @@ export default function TaskPage({ state, taskId, onOpenProject, onAnswer }: {
         {!sample && (
           <div className="actions">
             {open && <button className="btn pri" onClick={() => onAnswer(open.id)}>Answer in Inbox</button>}
+            {r.ready && !shipOpen && <button className="btn pri" onClick={() => { setShipOpen(true); setAskOpen(false) }}>Ship it…</button>}
+            {task.shipped?.prUrl && <button className="btn pri" onClick={() => window.cc.openPr(task.id)}>Open the pull request</button>}
             {(task.status === 'running' || task.status === 'queued') && <button className="btn" onClick={() => window.cc.stopTask(task.id)}>Stop</button>}
             {canResume && <button className="btn" onClick={() => setAskOpen(!askOpen)}>{task.status === 'done' ? 'Ask for changes' : 'Resume'}</button>}
             {task.worktree && <button className="btn" onClick={() => window.cc.openFolder(task.id)}>Open folder</button>}
           </div>
         )}
       </div>
+
+      {shipOpen && r.ready && (
+        <div className="sheet" style={{ display: 'grid', gap: 14 }}>
+          <h2 className="h2" style={{ fontSize: 22 }}>Ship this change</h2>
+          <ShipPanel task={task} onShipped={(m) => { setShipOpen(false); onToast(m) }} extra={<button className="btn" onClick={() => setShipOpen(false)}>Cancel</button>} />
+        </div>
+      )}
 
       {askOpen && (
         <div className="sheet" style={{ padding: '18px 20px' }}>

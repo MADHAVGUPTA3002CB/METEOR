@@ -10,6 +10,7 @@ export interface Project {
   repoPath: string | null
   goal: string | null
   isSample: boolean
+  extensions: string[]
 }
 
 export interface Task {
@@ -32,6 +33,18 @@ export interface Task {
   handover: Handover | null
   fixRounds: number
   baseCommit: string | null
+  shipped: Shipped | null
+}
+
+// What happened when the person shipped the task (or chose to keep it local).
+export interface Shipped {
+  state: 'shipped' | 'kept'
+  at: string
+  branch?: string
+  target?: string
+  provider?: string
+  prUrl?: string | null
+  openedInBrowser?: boolean
 }
 
 export type TaskStage = 'work' | 'checking' | 'reviewing' | 'fixing'
@@ -119,7 +132,8 @@ const toProject = (r: Row): Project => ({
   color: r.color as string,
   repoPath: (r.repo_path as string) ?? null,
   goal: (r.goal as string) ?? null,
-  isSample: (r.id as string).startsWith('sample-')
+  isSample: (r.id as string).startsWith('sample-'),
+  extensions: parseJson<string[]>(r.extensions) ?? []
 })
 
 const toTask = (r: Row): Task => ({
@@ -141,7 +155,8 @@ const toTask = (r: Row): Task => ({
   review: parseJson(r.review),
   handover: parseJson(r.handover),
   fixRounds: (r.fix_rounds as number) ?? 0,
-  baseCommit: (r.base_commit as string) ?? null
+  baseCommit: (r.base_commit as string) ?? null,
+  shipped: parseJson<Shipped>(r.shipped)
 })
 
 function parseJson<T>(v: unknown): T | null {
@@ -227,6 +242,11 @@ export class Store {
     return this.getProject(id)!
   }
 
+  setProjectExtensions(id: string, extensions: string[]): void {
+    this.db.prepare('UPDATE projects SET extensions = ? WHERE id = ?').run(JSON.stringify([...new Set(extensions)]), id)
+    this.changed()
+  }
+
   createTask(input: { projectId: string; title: string; prompt?: string }): Task {
     const id = randomUUID()
     this.db
@@ -239,7 +259,7 @@ export class Store {
   updateTask(
     id: string,
     fields: Partial<
-      Pick<Task, 'status' | 'note' | 'percent' | 'sessionId' | 'worktree' | 'branch' | 'stage' | 'risk' | 'plan' | 'checks' | 'review' | 'handover' | 'fixRounds' | 'baseCommit'>
+      Pick<Task, 'status' | 'note' | 'percent' | 'sessionId' | 'worktree' | 'branch' | 'stage' | 'risk' | 'plan' | 'checks' | 'review' | 'handover' | 'fixRounds' | 'baseCommit' | 'shipped'>
     >
   ): void {
     const cols: Record<string, string> = {
@@ -256,9 +276,10 @@ export class Store {
       review: 'review',
       handover: 'handover',
       fixRounds: 'fix_rounds',
-      baseCommit: 'base_commit'
+      baseCommit: 'base_commit',
+      shipped: 'shipped'
     }
-    const json = new Set(['plan', 'checks', 'review', 'handover'])
+    const json = new Set(['plan', 'checks', 'review', 'handover', 'shipped'])
     const sets: string[] = []
     const vals: unknown[] = []
     for (const [k, v] of Object.entries(fields)) {

@@ -56,6 +56,8 @@ export interface ClaudeCliOptions {
   mcpConfigFor: (taskId: string) => string
   allowedToolsFor: (taskId: string) => string[]
   disallowedToolsFor: (taskId: string) => string[]
+  // Inline JSON for --settings (e.g. extensions switched on for this run), or null.
+  settingsFor?: (taskId: string) => string | null
   // Final say over the child's environment, e.g. adding or removing ANTHROPIC_API_KEY.
   buildEnv: (base: NodeJS.ProcessEnv) => NodeJS.ProcessEnv
 }
@@ -114,6 +116,8 @@ export class ClaudeCliEngine implements Engine {
       '--allowedTools', this.opts.allowedToolsFor(taskId).join(','),
       '--disallowedTools', this.opts.disallowedToolsFor(taskId).join(',')
     ]
+    const extra = this.opts.settingsFor?.(taskId)
+    if (extra) args.push('--settings', extra)
     const child = spawn(this.opts.binary, args, {
       cwd,
       env: this.opts.buildEnv({ ...process.env, PATH: this.opts.path }),

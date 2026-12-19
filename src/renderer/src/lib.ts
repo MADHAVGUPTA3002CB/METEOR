@@ -51,7 +51,9 @@ export function routineOf(t: Task, decisions: Decision[]): Routine {
   const open = decisions.find((d) => d.taskId === t.id && d.status === 'open')
   const needsYou = !!open
   const ready = t.status === 'done'
-  const shippable = ready && !!t.branch
+  const shipped = t.shipped?.state === 'shipped'
+  const kept = t.shipped?.state === 'kept'
+  const shippable = ready && !!t.branch?.startsWith('cc/') && !t.shipped
   let i: number
   if (ready) i = 4
   else if (t.stage === 'checking') i = 2
@@ -70,7 +72,7 @@ export function routineOf(t: Task, decisions: Decision[]): Routine {
     t.handover ? 'Handed over' : 'Done',
     t.checks?.length ? (checksFailed ? `${checksFailed} failed` : 'Passed') : 'No checks found',
     t.review ? (t.review.verdict === 'approve' ? 'Approved' : 'Changes requested') : 'Not needed',
-    shippable ? 'Shipped' : 'Done'
+    shipped ? (t.shipped?.prUrl ? 'Pull request open' : 'Pushed') : kept ? 'Kept local' : 'Done'
   ]
   const curSub = [
     open?.kind === 'plan' ? 'Waiting for you' : 'Writing the plan',
@@ -97,7 +99,7 @@ export function routineOf(t: Task, decisions: Decision[]): Routine {
   else if (t.status === 'failed') status = { label: 'Needs a look', color: 'var(--red)' }
   else if (t.status === 'stopped') status = { label: 'Stopped', color: 'var(--muted)' }
   else if (t.status === 'queued') status = { label: 'Queued', color: 'var(--muted)' }
-  else if (ready) status = shippable ? { label: 'Ready to ship', color: 'var(--accent)' } : { label: 'Done', color: 'var(--muted)' }
+  else if (ready) status = shippable ? { label: 'Ready to ship', color: 'var(--accent)' } : shipped ? { label: 'Shipped', color: 'var(--muted)' } : { label: 'Done', color: 'var(--muted)' }
   else status = { label: ['Planning', t.stage === 'fixing' ? 'Fixing' : 'Building', 'Checking', 'In review', ''][i], color: 'var(--ink)' }
 
   return { steps, status, needsYou, running: running && !needsYou, ready: shippable }
